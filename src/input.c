@@ -1,202 +1,155 @@
-#include <rp6502.h>
 #include <fcntl.h>
-#include <unistd.h>
-#include <stdbool.h>
 #include <string.h>
-#include <stdint.h>
+#include <unistd.h>
 #include "hidkeys.h"
 #include "input.h"
 
-// Keycodes 0-3 of the keyboard bitmap are state, not keys: no key pressed,
-// and the Num, Caps and Scroll Lock lamps.
-#define KEYBOARD_STATE_BITS ((1 << KEYBOARD_NO_KEY) | (1 << KEYBOARD_NUM_LOCK) | \
-                             (1 << KEYBOARD_CAPS_LOCK) | (1 << KEYBOARD_SCROLL_LOCK))
+#define DPAD_BITS (GAMEPAD_DPAD_UP | GAMEPAD_DPAD_DOWN | GAMEPAD_DPAD_LEFT | GAMEPAD_DPAD_RIGHT)
 
-// A mask tested against one field of a gamepad's state. A zero mask is unbound.
-typedef struct {
-    uint8_t field;
-    uint8_t mask;
-} GamepadBinding;
-
-// The standard bindings. Moves read both the left stick and the D-Pad.
-static const GamepadBinding default_bindings[GP_CONTROL_COUNT][2] = {
-    [GP_CONTROL_UP]     = {{GP_FIELD_STICKS, GAMEPAD_LSTICK_UP},    {GP_FIELD_DPAD, GAMEPAD_DPAD_UP}},
-    [GP_CONTROL_DOWN]   = {{GP_FIELD_STICKS, GAMEPAD_LSTICK_DOWN},  {GP_FIELD_DPAD, GAMEPAD_DPAD_DOWN}},
-    [GP_CONTROL_LEFT]   = {{GP_FIELD_STICKS, GAMEPAD_LSTICK_LEFT},  {GP_FIELD_DPAD, GAMEPAD_DPAD_LEFT}},
-    [GP_CONTROL_RIGHT]  = {{GP_FIELD_STICKS, GAMEPAD_LSTICK_RIGHT}, {GP_FIELD_DPAD, GAMEPAD_DPAD_RIGHT}},
-    [GP_CONTROL_A]      = {{GP_FIELD_BTN0, GAMEPAD_BTN0_A}},
-    [GP_CONTROL_B]      = {{GP_FIELD_BTN0, GAMEPAD_BTN0_B}},
-    [GP_CONTROL_X]      = {{GP_FIELD_BTN0, GAMEPAD_BTN0_X}},
-    [GP_CONTROL_Y]      = {{GP_FIELD_BTN0, GAMEPAD_BTN0_Y}},
-    [GP_CONTROL_SELECT] = {{GP_FIELD_BTN1, GAMEPAD_BTN1_SELECT}},
-    [GP_CONTROL_START]  = {{GP_FIELD_BTN1, GAMEPAD_BTN1_START}},
-};
-
-// Bindings loaded from JOYSTICK_SH.DAT. They add to the standard bindings,
-// so the D-Pad, the left stick and the usual buttons always work.
-static GamepadBinding saved_bindings[GP_CONTROL_COUNT];
-
-static const uint8_t up_keys[]    = {HID_KEY_W, HID_KEY_ARROW_UP,    HID_KEY_KEYPAD_8, HID_KEY_KEYPAD_7, HID_KEY_KEYPAD_9};
-static const uint8_t down_keys[]  = {HID_KEY_S, HID_KEY_ARROW_DOWN,  HID_KEY_KEYPAD_2, HID_KEY_KEYPAD_1, HID_KEY_KEYPAD_3};
-static const uint8_t left_keys[]  = {HID_KEY_A, HID_KEY_ARROW_LEFT,  HID_KEY_KEYPAD_4, HID_KEY_KEYPAD_7, HID_KEY_KEYPAD_1};
-static const uint8_t right_keys[] = {HID_KEY_D, HID_KEY_ARROW_RIGHT, HID_KEY_KEYPAD_6, HID_KEY_KEYPAD_9, HID_KEY_KEYPAD_3};
-static const uint8_t pause_keys[] = {HID_KEY_P, HID_KEY_PAUSE,       HID_KEY_ENTER};
-
-// Keyboard state, copied from XRAM each frame
-static keyboard_t keyboard;
-
-// Every key that fires: all keys except the move and pause keys.
-static uint8_t fire_keys[sizeof(keyboard.keys)];
-
-// One bit per GameAction, computed once per frame by handle_input()
-static uint8_t actions;
-
-static void load_button_mappings(void)
+// Keys that don't fire, and what they do instead.
+static const struct
 {
-    int fd = open(JOYSTICK_CONFIG_FILE, O_RDONLY);
-    if (fd < 0) {
-        return;
-    }
+    uint8_t key;
+    uint8_t actions;
+} keys[] = {
+    {HID_KEY_W, ACTION_UP},
+    {HID_KEY_S, ACTION_DOWN},
+    {HID_KEY_A, ACTION_LEFT},
+    {HID_KEY_D, ACTION_RIGHT},
+    {HID_KEY_ARROW_UP, ACTION_UP},
+    {HID_KEY_ARROW_DOWN, ACTION_DOWN},
+    {HID_KEY_ARROW_LEFT, ACTION_LEFT},
+    {HID_KEY_ARROW_RIGHT, ACTION_RIGHT},
+    {HID_KEY_KEYPAD_8, ACTION_UP},
+    {HID_KEY_KEYPAD_2, ACTION_DOWN},
+    {HID_KEY_KEYPAD_4, ACTION_LEFT},
+    {HID_KEY_KEYPAD_6, ACTION_RIGHT},
+    {HID_KEY_KEYPAD_7, ACTION_UP | ACTION_LEFT},
+    {HID_KEY_KEYPAD_9, ACTION_UP | ACTION_RIGHT},
+    {HID_KEY_KEYPAD_1, ACTION_DOWN | ACTION_LEFT},
+    {HID_KEY_KEYPAD_3, ACTION_DOWN | ACTION_RIGHT},
+    {HID_KEY_P, ACTION_PAUSE},
+    {HID_KEY_PAUSE, ACTION_PAUSE},
+    {HID_KEY_ENTER, ACTION_PAUSE},
+};
+#define KEYS (sizeof(keys) / sizeof(keys[0]))
 
+static keyboard_t fire_keys; // a bit for every key that fires
+static mapping_t mappings[CONTROLS];
+static uint8_t mapping_count;
+
+static uint8_t held, held_before;
+
+static void load_mappings(void)
+{
     uint8_t count;
-    if (read(fd, &count, 1) == 1 && count != 0 && count <= GP_CONTROL_COUNT) {
-        for (uint8_t i = 0; i < count; i++) {
-            JoystickMapping mapping;
-            if (read(fd, &mapping, sizeof(JoystickMapping)) != sizeof(JoystickMapping)) {
-                break;
-            }
-            if (mapping.action_id >= GP_CONTROL_COUNT || mapping.field > GP_FIELD_BTN1) {
-                continue;
-            }
-            // The upper bits of the dpad field are the pad's type and status.
-            if (mapping.field == GP_FIELD_DPAD) {
-                mapping.mask &= GP_DPAD_MASK;
-            }
-            saved_bindings[mapping.action_id].field = mapping.field;
-            saved_bindings[mapping.action_id].mask = mapping.mask;
-        }
+    int fd = open(MAPPING_FILE, O_RDONLY);
+    if (fd < 0)
+        return;
+    if (read(fd, &count, 1) == 1 && count <= CONTROLS) {
+        int size = count * sizeof(mapping_t);
+        if (read(fd, mappings, size) == size)
+            mapping_count = count;
     }
-
     close(fd);
 }
 
-static void clear_fire_keys(const uint8_t *codes, uint8_t count)
+void input_init(void)
 {
-    for (uint8_t i = 0; i < count; i++) {
-        fire_keys[codes[i] >> 3] &= (uint8_t)~(1 << (codes[i] & 7));
-    }
+    xreg_ria_keyboard(XRAM_KEYBOARD);
+    xreg_ria_gamepad(XRAM_GAMEPAD);
+
+    memset(&fire_keys, 0xFF, sizeof(fire_keys));
+    // The first 4 bits aren't keys: no key at all, and the three locks.
+    fire_keys.keys[0] = 0xF0;
+    for (uint8_t i = 0; i < KEYS; i++)
+        fire_keys.keys[keys[i].key >> 3] &= (uint8_t)~(1 << (keys[i].key & 7));
+
+    load_mappings();
 }
 
-/**
- * Initialize input system with default button mappings
- */
-void init_input_system(void)
+static uint8_t read_keyboard(void)
 {
-    memset(fire_keys, 0xFF, sizeof(fire_keys));
-    fire_keys[0] &= (uint8_t)~KEYBOARD_STATE_BITS;
-    clear_fire_keys(up_keys, sizeof(up_keys));
-    clear_fire_keys(down_keys, sizeof(down_keys));
-    clear_fire_keys(left_keys, sizeof(left_keys));
-    clear_fire_keys(right_keys, sizeof(right_keys));
-    clear_fire_keys(pause_keys, sizeof(pause_keys));
-
-    memset(saved_bindings, 0, sizeof(saved_bindings));
-    // Add saved gamepad mappings if present.
-    load_button_mappings();
-
-    actions = 0;
-}
-
-static bool any_key_pressed(const uint8_t *codes, uint8_t count)
-{
-    for (uint8_t i = 0; i < count; i++) {
-        if (KEYBOARD_PRESSED(keyboard.keys, codes[i])) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool binding_pressed(const uint8_t *pad, const GamepadBinding *binding)
-{
-    return (pad[binding->field] & binding->mask) != 0;
-}
-
-static bool control_pressed(const uint8_t *pad, GamepadControl control)
-{
-    return binding_pressed(pad, &default_bindings[control][0]) ||
-           binding_pressed(pad, &default_bindings[control][1]) ||
-           binding_pressed(pad, &saved_bindings[control]);
-}
-
-static void set_action(GameAction action, bool pressed)
-{
-    if (pressed) {
-        actions |= (uint8_t)(1 << action);
-    }
-}
-
-/**
- * Read keyboard and gamepad input
- */
-void handle_input(void)
-{
-    actions = 0;
+    keyboard_t keyboard;
+    uint8_t actions = 0;
 
     xram0_read(&keyboard, XRAM_KEYBOARD, sizeof(keyboard));
-
-    if (!KEYBOARD_PRESSED(keyboard.keys, KEYBOARD_NO_KEY)) {
-        bool fire_key = false;
-        for (uint8_t i = 0; i < sizeof(keyboard.keys); i++) {
-            if (keyboard.keys[i] & fire_keys[i]) {
-                fire_key = true;
-            }
-        }
-
-        bool move_up = any_key_pressed(up_keys, sizeof(up_keys));
-        bool move_down = any_key_pressed(down_keys, sizeof(down_keys));
-        bool move_left = any_key_pressed(left_keys, sizeof(left_keys));
-        bool move_right = any_key_pressed(right_keys, sizeof(right_keys));
-        bool pause_key = any_key_pressed(pause_keys, sizeof(pause_keys));
-
-        set_action(ACTION_MOVE_UP, move_up);
-        set_action(ACTION_MOVE_DOWN, move_down);
-        set_action(ACTION_MOVE_LEFT, move_left);
-        set_action(ACTION_MOVE_RIGHT, move_right);
-        set_action(ACTION_FIRE, fire_key);
-        set_action(ACTION_PAUSE, pause_key);
-        // Any key that fires, moves or pauses also counts as a START press;
-        // this covers every key but the state bits, without a second scan.
-        set_action(ACTION_START, fire_key || move_up || move_down || move_left || move_right || pause_key);
-    }
-
-    uint8_t pad[4];
-    gamepad_read_raw(pad);
-
-    if (pad[GP_FIELD_DPAD] & GAMEPAD_FEAT_CONNECTED) {
-        pad[GP_FIELD_DPAD] &= GP_DPAD_MASK;
-
-        bool fire = control_pressed(pad, GP_CONTROL_A) || control_pressed(pad, GP_CONTROL_B) ||
-                    control_pressed(pad, GP_CONTROL_X) || control_pressed(pad, GP_CONTROL_Y);
-        bool pause = control_pressed(pad, GP_CONTROL_SELECT) || control_pressed(pad, GP_CONTROL_START);
-
-        set_action(ACTION_MOVE_UP, control_pressed(pad, GP_CONTROL_UP));
-        set_action(ACTION_MOVE_DOWN, control_pressed(pad, GP_CONTROL_DOWN));
-        set_action(ACTION_MOVE_LEFT, control_pressed(pad, GP_CONTROL_LEFT));
-        set_action(ACTION_MOVE_RIGHT, control_pressed(pad, GP_CONTROL_RIGHT));
-        set_action(ACTION_FIRE, fire);
-        set_action(ACTION_PAUSE, pause);
-        set_action(ACTION_START, fire || pause);
-    }
+    if (KEYBOARD_PRESSED(keyboard.keys, KEYBOARD_NO_KEY))
+        return 0;
+    for (uint8_t i = 0; i < KEYS; i++)
+        if (KEYBOARD_PRESSED(keyboard.keys, keys[i].key))
+            actions |= keys[i].actions;
+    for (uint8_t i = 0; i < sizeof(keyboard.keys); i++)
+        if (keyboard.keys[i] & fire_keys.keys[i])
+            actions |= ACTION_FIRE;
+    return actions;
 }
 
-/**
- * Check if a game action is active this frame
- */
-bool is_action_pressed(GameAction action)
+bool input_read_pad(uint8_t pad[PAD_FIELDS])
 {
-    if (action >= ACTION_COUNT) {
+    xram0_read(pad, XRAM_GAMEPAD, PAD_FIELDS);
+    if (!(pad[0] & GAMEPAD_FEAT_CONNECTED))
         return false;
+    pad[0] &= DPAD_BITS; // the rest says what kind of gamepad it is
+    return true;
+}
+
+static uint8_t read_gamepad(void)
+{
+    static const uint8_t control_actions[CONTROLS] = {
+        [CONTROL_UP] = ACTION_UP,
+        [CONTROL_DOWN] = ACTION_DOWN,
+        [CONTROL_LEFT] = ACTION_LEFT,
+        [CONTROL_RIGHT] = ACTION_RIGHT,
+        [CONTROL_A] = ACTION_FIRE,
+        [CONTROL_B] = ACTION_FIRE,
+        [CONTROL_X] = ACTION_FIRE,
+        [CONTROL_Y] = ACTION_FIRE,
+        [CONTROL_SELECT] = ACTION_PAUSE,
+        [CONTROL_START] = ACTION_PAUSE,
+    };
+    uint8_t pad[PAD_FIELDS];
+    uint8_t actions = 0;
+
+    if (!input_read_pad(pad))
+        return 0;
+
+    // The D-pad and the left stick have the same bits as ACTION_UP to
+    // ACTION_RIGHT, so nothing has to be translated.
+    actions = (pad[offsetof(gamepad_player_t, dpad)] | pad[offsetof(gamepad_player_t, sticks)]) & DPAD_BITS;
+    if (pad[offsetof(gamepad_player_t, btn0)] &
+        (GAMEPAD_BTN0_A | GAMEPAD_BTN0_B | GAMEPAD_BTN0_X | GAMEPAD_BTN0_Y))
+        actions |= ACTION_FIRE;
+    if (pad[offsetof(gamepad_player_t, btn1)] & (GAMEPAD_BTN1_START | GAMEPAD_BTN1_SELECT))
+        actions |= ACTION_PAUSE;
+
+    for (uint8_t i = 0; i < mapping_count; i++) {
+        const mapping_t *m = &mappings[i];
+        if (m->control < CONTROLS && m->field < PAD_FIELDS && (pad[m->field] & m->mask))
+            actions |= control_actions[m->control];
     }
-    return (actions & (uint8_t)(1 << action)) != 0;
+    return actions;
+}
+_Static_assert(ACTION_UP == GAMEPAD_DPAD_UP && ACTION_DOWN == GAMEPAD_DPAD_DOWN &&
+                   ACTION_LEFT == GAMEPAD_DPAD_LEFT && ACTION_RIGHT == GAMEPAD_DPAD_RIGHT &&
+                   ACTION_UP == GAMEPAD_LSTICK_UP && ACTION_DOWN == GAMEPAD_LSTICK_DOWN &&
+                   ACTION_LEFT == GAMEPAD_LSTICK_LEFT && ACTION_RIGHT == GAMEPAD_LSTICK_RIGHT,
+               "read_gamepad() takes these to be the same.");
+
+void input_update(void)
+{
+    held_before = held;
+    held = read_keyboard() | read_gamepad();
+    if (held)
+        held |= ACTION_ANY;
+}
+
+bool input_held(uint8_t actions)
+{
+    return (held & actions) != 0;
+}
+
+bool input_pressed(uint8_t actions)
+{
+    return (held & (uint8_t)~held_before & actions) != 0;
 }

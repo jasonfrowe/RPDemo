@@ -1,0 +1,12 @@
+# The tutorial's first program: the ship moves by the arrow keys.
+run 30
+peek xram:XRAM_SHIP 152 0 149 0
+press left up
+run 20
+release left up
+run 2
+expect-not stderr "error"
+mark
+press right
+run 5
+expect-changed

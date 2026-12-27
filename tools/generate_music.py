@@ -14,9 +14,8 @@ headless exporter (equivalent to File > Export > VGM in the GUI). Without
 that flag, this tool never touches music/*.vgm or CMakeLists.txt.
 
 IMPORTANT: exported VGM must be plain OPL2 (YM3812), never OPL3/dual-chip.
-RPDemo's VGM player (src/vgm.c) only understands a minimal opcode set and
-will desync on OPL3 port-1 writes (0x5E/0x5F) or other commands outside that
-set. Every .fur this tool writes is plain OPL2, so this only matters if you
+The build packs it with tools/pack_opl.py, which stops with an error at OPL3
+writes (0x5E/0x5F) or any other chip's. Every .fur this tool writes is plain OPL2, so this only matters if you
 hand-edit a file to add a second chip or switch to OPL3.
 
 Usage:

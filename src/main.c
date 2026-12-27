@@ -1,71 +1,53 @@
-#include <rp6502.h>
-#include <stdbool.h>
-#include "xram.h"
-#include "sprite_mode5.h"
-#include "tile_mode2.h"
+// Star Hopper, a vertical shoot-em-up for the Picocomputer 6502.
+// README.md goes through all of it, step by step.
+
+#include "game.h"
+#include "hud.h"
 #include "input.h"
-#include "player_controller.h"
 #include "music.h"
-#include "sfx.h"
-#include "projectile.h"
-#include "enemy.h"
 #include "score.h"
-#include "gameplay.h"
+#include "sfx.h"
+#include "sprites.h"
+#include "starfield.h"
+#include "xram.h"
 
-static bool init_graphics(void)
-{
-    // 320×240 canvas
-    int rc;
-    rc = xreg_vga_canvas(CANVAS_320X240);
-    if (rc < 0) {
-        return false;
-    }
-
-    sprite_mode5_init();
-    tile_mode2_init();
-    sprite_mode5_init_projectiles();
-    sprite_mode5_init_enemies();
-    projectile_init();
-    enemy_init();
-    score_init();
-
-    return true;
-}
+// Frames that took longer than a 60th of a second. The tests look at this.
+uint16_t late_frames;
 
 int main(void)
 {
+    if (xreg_vga_canvas(CANVAS_320X240) < 0)
+        return 1; // no VGA system
 
-    // Initialize input
-    xreg_ria_keyboard(XRAM_KEYBOARD);
-    xreg_ria_gamepad(XRAM_GAMEPAD);
-
-    // Initialise graphics
-    if (!init_graphics()) {
-        return 1;
-    }
+    starfield_init();
+    hud_init();
+    sprites_init();
+    input_init();
     music_init();
     sfx_init();
-    init_input_system();
-    player_controller_init();
-    gameplay_init();
+    score_load();
+    game_init();
 
-    // Main loop
-    uint8_t vsync_last = 0;
+    uint8_t vsync = ria_vsync();
     while (true) {
-        // 1. SYNC
-        uint8_t vsync = ria_vsync();
-        if (vsync == vsync_last) continue;
-        vsync_last = vsync;
+        // Wait for the beam to finish the picture. How many frames went by?
+        uint8_t frames;
+        while ((frames = ria_vsync() - vsync) == 0)
+            ;
+        vsync += frames;
+        late_frames += frames - 1;
 
-        // 2. COMMIT
-        sprite_mode5_commit();
-        tile_mode2_commit();
+        // First of all show what the last pass has prepared: for about a
+        // millisecond nothing is being drawn, and a change can't be seen
+        // halfway.
+        sprites_commit();
+        starfield_commit();
+        hud_commit();
 
-        // 3. INPUT
-        handle_input();
-
-        gameplay_frame(is_action_pressed(ACTION_START), is_action_pressed(ACTION_PAUSE));
+        // Then take all the time that's left to prepare the next picture.
+        input_update();
+        game_update();
+        music_update(frames);
+        sfx_update();
     }
-
-    return 0;
 }

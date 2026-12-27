@@ -1,209 +1,131 @@
+#include "samples.h"
 #include "sfx.h"
+#include "sfx_table.h"
+#include "xram.h"
 
-#include <rp6502.h>
-#include <stdbool.h>
-#include <stdint.h>
-
-#include "opl.h"
-#include "player_controller.h"
-
-// Every SFX clip is preloaded in XRAM at XRAM_SFX_DATA (xram.h), baked
-// into the ROM image at build time exactly like the sprite/tile bitmaps
-// beside it (see the XRAM Assets section of CMakeLists.txt) -- not opened
-// as a ROM: file the way music streams are. That matters specifically for
-// SFX: open() on the RP6502 ROM: filesystem scans the whole named-asset
-// directory linearly and only reads on demand (the comment in
-// rp6502/src/core/rom/asset.c: "no index and no asset bytes are held in
-// RAM"), a fixed cost regardless of file size, paid on *every single
-// trigger* -- music amortizes that one-time cost over minutes of streaming
-// a track, but a bullet fired 60 times a second cannot. Reading straight
-// out of XRAM (sfx_xram_player_t below) skips that entirely: no open(),
-// no directory scan, no read() syscall, just an xram0_peek8() and an
-// xram0_peek16() per command, already at least as cheap as a single VGM
-// buffer refill and now paid at most once per channel per frame (see
-// retriggered_this_frame below).
+// The PSG has eight channels. They are used in pairs, the lanes, so an effect
+// can have two voices. Effects in different lanes never cut each other off:
+// the player always hears their own shots, whatever the enemies fire.
 //
-// The command format is the same one SfxBuilder in generate_sfx.py emits
-// for the standalone .vgm files (0x5A reg/val, 0x61 16-bit wait, 0x66
-// end) minus the 0x40-byte VGM file header -- the fuller opcode set in
-// vgm.c (loop points, data blocks, skip-N) was never needed here since
-// that tool never emits any of it, so this reader only handles the three
-// opcodes that actually appear.
+// Each voice is a list of steps in XRAM. A step sets the channel, and then
+// slides its pitch for some frames.
+typedef struct
+{
+    uint8_t frames; // 0 is the end. With NEW_NOTE, the envelope restarts
+    int16_t slide;  // added to the frequency each frame
+    uint16_t freq;  // from here on it's a psg_channel_t, up to its gate
+    uint8_t duty, attack, decay, release_wave, pan_gate;
+} step_t;
+#define NEW_NOTE 0x80
+#define STEP_REGISTERS (sizeof(step_t) - offsetof(step_t, freq))
+_Static_assert(sizeof(step_t) == 10, "Must match Voice.steps() in generate_sfx.py.");
 
-// One 60Hz frame's worth of "samples" (this project's VGM convention is
-// always 44100 Hz regardless of actual playback rate -- see vgm.c),
-// matching the budget in music_update(). These clips are all well under a
-// second.
-#define SFX_SAMPLE_BUDGET 735u
+typedef struct
+{
+    uint8_t frames; // left of this step, or 0 if it's silent
+    uint16_t next;  // step, in XRAM
+    uint16_t freq;
+    int16_t slide;
+} voice_t;
 
-// How many frames between retriggers of the low-energy warning beep while
-// health stays low -- LowEnrgy is a short clip, not a looped one; this
-// timer is what turns it into a periodic pulse instead of a one-shot that
-// plays once and falls silent.
-#define SFX_LOW_ENERGY_PERIOD_FRAMES 40u
+#define VOICES (LANES * 2)
+static voice_t voices[VOICES];
+static uint8_t lane_priority[LANES]; // of what's playing, or 0
 
-typedef struct {
-    uint16_t read_ptr;     // next XRAM address to read; only meaningful while active
-    uint16_t wait_samples;
-    bool active;
-} sfx_xram_player_t;
+// The most important effect that was asked for since the last update. The
+// samples are the last lane.
+#define NONE 0xFF
+static uint8_t wanted[LANES + 1];
 
-// Returns false once the clip has ended (0x66) -- the caller stops calling
-// this for the frame, same shape as parse_next_command in vgm.c.
-static bool sfx_xram_parse_next(sfx_xram_player_t *p) {
-    // 0x5A and 0x61 are each followed by two operand bytes.
-    uint8_t cmd = xram0_peek8(p->read_ptr);
-    uint16_t operand = xram0_peek16(p->read_ptr + 1);
-    p->read_ptr += 3;
-
-    if (cmd == 0x5A) {
-        opl_write((uint8_t)operand, (uint8_t)(operand >> 8));
-        return true;
-    }
-    if (cmd == 0x61) {
-        p->wait_samples = operand;
-        return true;
-    }
-    // 0x66 (end) or anything else unexpected: stop rather than run off
-    // into whatever XRAM holds past this clip.
-    p->active = false;
-    return false;
+static uint16_t channel(uint8_t voice)
+{
+    return XRAM_PSG + voice * sizeof(psg_channel_t);
 }
 
-static void sfx_xram_advance(sfx_xram_player_t *p, uint16_t sample_budget) {
-    if (!p->active) {
-        return;
-    }
+// Lets go of the note: it fades by its release.
+static void gate_off(uint8_t voice)
+{
+    xram0_poke8(channel(voice) + offsetof(psg_channel_t, pan_gate), 0);
+}
 
-    while (sample_budget > 0) {
-        if (p->wait_samples > 0) {
-            uint16_t step = (p->wait_samples > sample_budget) ? sample_budget : p->wait_samples;
-            p->wait_samples = (uint16_t)(p->wait_samples - step);
-            sample_budget = (uint16_t)(sample_budget - step);
+static void next_step(uint8_t i)
+{
+    voice_t *v = &voices[i];
+    step_t step;
+
+    xram0_read(&step, v->next, sizeof(step));
+    v->next += sizeof(step);
+    v->frames = step.frames & ~NEW_NOTE;
+    v->freq = step.freq;
+    v->slide = step.slide;
+    if (v->frames == 0 || (step.frames & NEW_NOTE))
+        gate_off(i);
+    if (v->frames)
+        xram0_write(channel(i), &step.freq, STEP_REGISTERS);
+}
+
+static void start(uint8_t effect)
+{
+    uint8_t lane = effects[effect].lane;
+    if (effects[effect].priority < lane_priority[lane])
+        return;
+    lane_priority[lane] = effects[effect].priority;
+    for (uint8_t i = 0; i < 2; i++) {
+        uint8_t v = lane * 2 + i;
+        uint16_t steps = effects[effect].voices[i];
+        voices[v].frames = 0;
+        if (steps == NO_VOICE) {
+            gate_off(v);
+        } else {
+            voices[v].next = XRAM_SFX + steps;
+            next_step(v);
+        }
+    }
+}
+
+void sfx_init(void)
+{
+    xram0_set(XRAM_PSG, 0, sizeof(psg_t));
+    xreg_ria_psg(XRAM_PSG);
+    for (uint8_t lane = 0; lane <= LANES; lane++)
+        wanted[lane] = NONE;
+    samples_init();
+}
+
+// This only makes a note of it. A mine fires 24 shots in one frame, and
+// nobody can hear more than one of them.
+void sfx_play(uint8_t effect)
+{
+    uint8_t *want = &wanted[effects[effect].lane];
+    if (*want == NONE || effects[effect].priority > effects[*want].priority)
+        *want = effect;
+}
+
+void sfx_update(void)
+{
+    for (uint8_t i = 0; i < VOICES; i++) {
+        voice_t *v = &voices[i];
+        if (v->frames == 0)
             continue;
+        if (--v->frames == 0) {
+            next_step(i);
+        } else if (v->slide) {
+            v->freq += v->slide;
+            xram0_poke16(channel(i), v->freq);
         }
-        if (!sfx_xram_parse_next(p)) {
-            return;
-        }
-    }
-}
-
-// One of the two independent one-shot channels (7: player, 8: enemy --
-// see the module comment in sfx.h). Each tracks its own priority so a tier only
-// ever competes against events on the SAME channel.
-typedef struct {
-    sfx_xram_player_t player;
-    uint8_t priority; // 0 while nothing is playing
-    uint8_t silence_reg;
-    // At most one *new* trigger per channel per frame, unless it's a real
-    // priority upgrade -- without this, something that fires several
-    // same-priority one-shots within a single frame (e.g. an enemy that
-    // explodes into a spray of bullets, each independently calling
-    // sfx_play_enemy()) restarts the channel's player for every single
-    // one, immediately clobbering the previous one before a single frame
-    // of it has even rendered. Reset once per frame in sfx_update().
-    bool retriggered_this_frame;
-} sfx_channel_t;
-
-static sfx_channel_t g_player_ch = {.silence_reg = 0xB7};
-static sfx_channel_t g_enemy_ch = {.silence_reg = 0xB8};
-
-static uint16_t g_low_energy_timer = 0;
-static bool g_low_energy_muted = false;
-
-static void sfx_channel_init(sfx_channel_t *ch) {
-    ch->player.active = false;
-    ch->priority = 0;
-    ch->retriggered_this_frame = false;
-}
-
-static void sfx_channel_play(sfx_channel_t *ch, uint16_t sfx_addr, uint8_t priority) {
-    if (ch->priority > 0 && priority < ch->priority) {
-        // A lower-priority event while a higher-priority one-shot is
-        // still playing on this channel -- drop it rather than cut off
-        // something more important.
-        return;
-    }
-    if (ch->retriggered_this_frame && priority <= ch->priority) {
-        // Already accepted a new trigger this frame -- drop a same-or-
-        // lower-priority repeat rather than restart again (see
-        // the comment on retriggered_this_frame). A genuine priority upgrade
-        // still gets through.
-        return;
-    }
-    ch->retriggered_this_frame = true;
-
-    // Every switch risks leaving a stuck note: the interrupted clip could
-    // have ended mid-note with the channel's key-on bit still set, and
-    // nothing downstream clears it on its own.
-    opl_write(ch->silence_reg, 0x00);
-
-    ch->player.read_ptr = sfx_addr;
-    ch->player.wait_samples = 0;
-    ch->player.active = true;
-    ch->priority = priority;
-}
-
-static void sfx_channel_update(sfx_channel_t *ch) {
-    if (!ch->player.active) {
-        return;
-    }
-    sfx_xram_advance(&ch->player, SFX_SAMPLE_BUDGET);
-    if (!ch->player.active) {
-        ch->priority = 0;
-    }
-}
-
-void sfx_init(void) {
-    sfx_channel_init(&g_player_ch);
-    sfx_channel_init(&g_enemy_ch);
-    g_low_energy_timer = 0;
-}
-
-void sfx_play_player(uint16_t sfx_addr, uint8_t priority) {
-    sfx_channel_play(&g_player_ch, sfx_addr, priority);
-}
-
-void sfx_play_enemy(uint16_t sfx_addr, uint8_t priority) {
-    sfx_channel_play(&g_enemy_ch, sfx_addr, priority);
-}
-
-static void sfx_update_low_energy(void) {
-    if (g_low_energy_muted || !player_controller_is_low_health()) {
-        g_low_energy_timer = 0;
-        return;
     }
 
-    if (g_low_energy_timer > 0) {
-        g_low_energy_timer--;
-        return;
+    for (uint8_t lane = 0; lane < LANES; lane++) {
+        if (voices[lane * 2].frames == 0 && voices[lane * 2 + 1].frames == 0)
+            lane_priority[lane] = 0;
+        if (wanted[lane] != NONE)
+            start(wanted[lane]);
+        wanted[lane] = NONE;
     }
 
-    // Just another player-channel event, subject to the same priority
-    // rules as everything else -- if a higher-priority cue (e.g.
-    // PlyrDie) is mid-playback, this retry is dropped and simply tried
-    // again next period rather than cutting anything off.
-    sfx_play_player(SFX_LOWENRGY_ADDR, SFX_PRIORITY_LOW_ENERGY);
-    g_low_energy_timer = SFX_LOW_ENERGY_PERIOD_FRAMES;
-}
-
-void sfx_update(void) {
-    // Called once per frame, before this frame's gameplay logic runs (see
-    // gameplay.c) -- so clearing the flag here means "no new trigger yet
-    // this frame" for whatever sfx_play_player()/sfx_play_enemy() calls
-    // are about to happen below it in the frame.
-    g_player_ch.retriggered_this_frame = false;
-    g_enemy_ch.retriggered_this_frame = false;
-
-    sfx_channel_update(&g_player_ch);
-    sfx_channel_update(&g_enemy_ch);
-    sfx_update_low_energy();
-}
-
-// The level-bonus screen tallies score over the same player channel this
-// warning periodically retriggers on -- muting it there keeps the beep
-// from competing with (or just distracting from) the payout SFX while the
-// player's health bar is quietly refilling in the background.
-void sfx_set_low_energy_muted(bool muted) {
-    g_low_energy_muted = muted;
+    uint8_t sample = wanted[LANES];
+    if (sample != NONE)
+        samples_play(sample - SFX_FIRST_SAMPLE, effects[sample].priority);
+    wanted[LANES] = NONE;
+    samples_update();
 }

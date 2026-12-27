@@ -3,31 +3,40 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "motion.h"
 
-// --- Tunable wave parameters ---
-#define ENEMY_WAVE_SIZE           5    // enemies per wave (starting value)
-#define ENEMY_SPAWN_DELAY_FRAMES  120  // frames after game start before first wave
-#define ENEMY_INTER_SPAWN_FRAMES  30   // frames between each enemy spawned in a wave
+// The seven types, in the order of images/Enemies.aseprite. What each does is
+// in the functions of the same names in enemy.c.
+typedef enum {
+    SNAKE,     // winds down the screen, one behind the other, and dives
+    AMBUSHER,  // rises from below, stops and fires a burst
+    RUNNER,    // goes around the edge of the screen
+    SPRAYER,   // takes its place and fans shots across
+    DIVER,     // descends, and then dives at the player
+    INVADER,   // marches in formation, down a step at each side
+    MINE,      // chases the player, and blows up
+    NO_ENEMY = 0xFF, // a free slot
+} enemy_type_t;
 
-// --- Movement ---
-#define ENEMY_ZIG_SPEED           2    // pixels/frame horizontal zig-zag
+#define ENEMY_FIRST_IMAGE(type) ((uint8_t)((type) * ENEMY_FRAMES_PER_TYPE))
 
-void enemy_init(void);
-void enemy_start_level(uint8_t level_index);
-void enemy_update(void);
-bool enemy_is_level_complete(void);
-bool enemy_has_active(void);
-uint8_t enemy_get_active_count(void);
-bool enemy_hit_test_player(int16_t x, int16_t y, int16_t width, int16_t height);
-void enemy_clear_all(void);
-void enemy_prepare_bonus_icons(void);
-void enemy_start_bonus_icon_fly_in(uint8_t enemy_type);
-bool enemy_update_bonus_icon_fly_in(void);
-void enemy_hide_bonus_icons(void);
-void enemy_start_game_over_animation(void);
-void enemy_stop_game_over_animation(void);
-bool enemy_is_game_over_animation_complete(void);
-void enemy_spawn_for_boss(uint8_t enemy_type, uint8_t wave_slot);
-uint8_t enemy_type_base_frame(uint8_t enemy_type);
+void enemies_reset(void); // for a new game
+void enemies_clear(void); // off the screen, together with a boss
+void enemies_update(void);
+
+bool enemies_any(void);     // even exploding
+uint8_t enemies_alive(void);
+bool enemies_hit_player(const box_t *player); // the one that did blows up
+
+// A new wave, led by this type and with this many invaders in formation.
+// Returns its number.
+uint8_t enemy_new_wave(enemy_type_t leader, uint8_t invaders);
+bool enemies_in_wave(uint8_t wave);
+
+// Adds one to the wave; index counts them. False if there's no free slot
+// before end.
+bool enemy_spawn(enemy_type_t type, uint8_t index, uint8_t end);
+
+uint16_t enemy_random(void);
 
 #endif // ENEMY_H

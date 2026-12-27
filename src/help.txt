@@ -11,4 +11,7 @@ Gamepad
   Fire    A, B, X or Y (hold for auto-fire)
   Pause   Start or Select
 
+Shoot asteroids for Power, Energy and Speed.
+Shoot the bright yellow part of a boss. The fourth one only shows
+it while it has other enemies around it.
 Holding fire fast-forwards the bonus tally.

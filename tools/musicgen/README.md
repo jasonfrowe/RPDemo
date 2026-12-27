@@ -8,10 +8,9 @@ files. Open the result in Furnace to audition and tweak by hand; pass
 `--export-vgm` to also render straight to `music/<resource>.vgm` (e.g.
 `music/Boss.vgm`) using Furnace's own headless exporter.
 
-This document covers the music composer (channels 0-6). For the game's
-sound effects (channels 7-8), see [Sound effects (SFX):
-`tools/generate_sfx.py`](#sound-effects-sfx-toolsgenerate_sfxpy) below --
-a separate, much simpler tool.
+The composer uses OPL2 channels 0-6. Channels 7 and 8 once played the sound
+effects, which are now on the PSG and PCM devices (`tools/generate_sfx.py`),
+so those two are free for more music.
 
 (An earlier version of this tool leaned orchestral/Silpheed-inspired, and a
 separate attempt to generate melodies with a small VAE trained on real
@@ -48,7 +47,7 @@ baseline to start hand-tuning from.
 `--track` accepts either the resource id (e.g. `Level_01`, `Boss`) or a
 friendly alias (`title`, `boss`, `level1`, ...) — see `--list` for the full
 table. The resource id is also the ROM asset name the game code opens via
-`"ROM:<resource>.vgm"` and the filename stem this tool writes -- see
+`"ROM:<resource>.opl"` and the filename stem this tool writes -- see
 `tracks.py`'s module docstring.
 
 ## Hand-tuning a roll: `--vol` / `--patch`
@@ -133,9 +132,9 @@ render elsewhere instead.
 **Every `.fur` this tool writes targets plain OPL2 (YM3812), never
 OPL3/dual-chip**, so `--export-vgm` is always safe. This only becomes a
 concern if you hand-edit a `.fur` in Furnace to add a second chip or switch
-to OPL3 before exporting yourself — RPDemo's VGM player (`src/vgm.c`) only
-understands a minimal opcode set and will desync on OPL3 port-1 writes or
-anything else outside it.
+to OPL3 before exporting yourself — the build packs each VGM
+with `tools/pack_opl.py`, which knows only the OPL2 and stops with an error
+at anything else.
 
 ## Manual FUR → VGM export from the command line
 
@@ -180,9 +179,7 @@ python3 tools/export_vgm.py Boss Title  # export just these
 
 ## Track slots
 
-Mapping confirmed by reading the game's source directly (`src/gameplay.c`,
-`src/gameplay_boss.c`, `src/level_bonus.c`, `src/gameplay_game_over.c`,
-`src/music.c`):
+As in `song_t` in `src/music.h`:
 
 | Resource | Used for | Aliases | Intensity |
 |---|---|---|---|
@@ -200,7 +197,7 @@ Mapping confirmed by reading the game's source directly (`src/gameplay.c`,
 | `Victory` | Victory / You Win ending (level 7 cleared) | `victory`, `win` | 0.75 |
 
 Each `Resource` id doubles as the ROM asset name the game opens via
-`"ROM:<resource>.vgm"` (see `CMakeLists.txt`'s `rp6502_asset(...)` lines) and
+`"ROM:<resource>.opl"` (see `CMakeLists.txt`'s `rp6502_asset(...)` lines) and
 this tool's output filename stem — `music/<resource>.vgm`,
 `music/fur_levels/<resource>.fur`. Until this table, each level reused one
 of 9 tracks (level 1 & 5 shared one, 2 & 6 shared another) under opaque
@@ -330,70 +327,8 @@ $FUR -loglevel error -subsong 0 -loops 1 -vgmout /tmp/out.vgm music/fur_levels/T
 `music/`, once you're happy with a track rather than debugging the writer.)
 
 If you touch the binary writer, also re-check the exported VGM only uses
-opcodes RPDemo's player supports (`0x5A`, `0x61-0x63`, `0x66`, `0x67`, a
-handful of skip-N-byte opcodes — see `src/vgm.c`); nothing else should ever
-appear as long as Furnace is exporting plain OPL2.
-
-## Sound effects (SFX): `tools/generate_sfx.py`
-
-Channels 0-6 are music-only (this whole document); **channels 7 and 8 are
-reserved for the game's own sound effects** and generated music never
-touches them (see compose.py's `ROLE_TO_CHANNEL` / `EFFECT_CHANNELS`).
-`tools/generate_sfx.py` is what actually fills those two channels --
-a separate, much simpler tool from everything above:
-
-```sh
-python3 tools/generate_sfx.py            # (re)write every SFX to music/sfx/
-python3 tools/generate_sfx.py --list
-```
-
-Unlike the music composer, it writes raw VGM bytes directly (register
-writes + waits), with no Furnace/.fur round-trip at all -- these are
-short, hand-designed envelope/frequency-sweep clips (the classic arcade-
-SFX technique of rewriting the frequency register every few milliseconds
-to sweep pitch), not tracker compositions, so a pattern-grid tracker GUI
-doesn't help author them. The script *is* the editable source; there's no
-separate `.fur` project file for these the way music tracks have one.
-
-**Two independent one-shot channels**, each with its own priority queue
-(`src/sfx.c`), so a burst of events on one side can never interrupt the
-other:
-
-| Channel | Role | Game-code entry point |
-|---|---|---|
-| 7 | Everything triggered by the player | `sfx_play_player(sfx_addr, priority)` |
-| 8 | Everything triggered by an enemy | `sfx_play_enemy(sfx_addr, priority)` |
-
-A same-or-higher priority call always cuts in ("newest wins" within a
-tier, e.g. two enemies dying the same frame); a strictly lower one is
-dropped outright rather than queued, so e.g. constant player-fire spam
-can't cut off a rarer, more important cue. See `src/sfx.h` for the actual
-tiers.
-
-| SFX | Channel | Triggered from |
-|---|---|---|
-| `PlyrFire` | 7 | `projectile_fire_player()` |
-| `EnmyFire` | 8 | `projectile_fire_enemy()` |
-| `EnmyDie` | 8 | `enemy_try_hit()` (enemy destroyed) |
-| `PlyrHit` | 7 | `player_controller_apply_damage()`, health > 0 |
-| `PlyrDie` | 7 | `player_controller_apply_damage()`, health hits 0 |
-| `PickUp` | 7 | `projectile_try_collect_pickups()` (energy/speed/power, shared) |
-| `Tally` | 7 | `level_bonus_advance()` (bonus-stage kill count, score payout, and health refill ticks) |
-| `LvlClear` | 7 | boss health hits 0 (`gameplay_boss.c`), or level clear with no boss (`level_bonus_begin()`) -- never both, see the `boss_defeated` guard there |
-| `LowEnrgy` | 7 | `sfx.c`'s own per-frame poll of `player_controller_is_low_health()` -- a short clip retriggered on a timer, not a looped VGM, for a classic arcade pulsing alert rather than a sustained drone |
-| `XtraLife` | 7 | `gameplay_update_extra_life_awards()`, only when a life is actually granted (not at the 3-life cap) |
-| `Victory` | 7 | `gameplay_update_victory_state()` (You Win ending) |
-
-`PlyrFire`/`EnmyFire` are pitched an octave apart (and kept deliberately
-clean -- low feedback, sine waveform) so they stay distinguishable by ear
-without either one sounding scratchy against the full music mix. Every
-carrier operator is set to Total Level 0 (OPL2's loudest, 0-63 scale) so
-these cut through a busy 7-channel soundtrack instead of getting buried by
-it. `XtraLife` is the one exception to the "pitch sweep" approach --
-inspired directly by inspecting RPPacman's own extra-life cue (a reg/val/
-delay dump of its `sfxextralife`/`PacManCE_19.BIN`), it holds a single
-note and gets its shimmer from rapidly stepping the carrier's volume up
-and down instead (see `SfxBuilder.tremolo()`).
+opcodes that `tools/pack_opl.py` supports (`0x5A`, `0x61-0x63`, `0x66`,
+`0x70-0x7F`); nothing else should ever appear as long as Furnace is exporting plain OPL2.
 
 ## Where this comes from
 

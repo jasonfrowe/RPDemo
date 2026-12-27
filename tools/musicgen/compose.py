@@ -141,8 +141,8 @@ SCALES = {
 }
 
 # fixed channel assignment -- deliberately only 7 of the OPL2's 9 hardware
-# channels (indices 0-6). Channels 7-8 are reserved for the game's own sound
-# effects and must never be touched by generated music.
+# channels (indices 0-6). Channels 7-8 used to play the game's sound
+# effects. Those are on the PSG now, so the two are free.
 ROLE_TO_CHANNEL = {"lead": 0, "arp": 1, "bass": 2, "pad": 6, "kick": 3, "snare": 4, "hat": 5}
 
 # OPL2's pattern volume column is 0-63 (63 = instrument's own baked-in
@@ -757,10 +757,8 @@ def generate_track(name: str, mood: MoodPreset, seed: int, bank: List[FurInstrum
     unused_channels = set(range(CHANNEL_COUNT)) - set(ROLE_TO_CHANNEL.values())
     for ch in range(CHANNEL_COUNT):
         if ch in unused_channels:
-            # channels 7/8 are never touched by generated music at all
-            # (reserved for the game's own sound effects) -- leave their
-            # pattern genuinely empty rather than writing a note-off into a
-            # channel this tool has no business speaking on.
+            # Nothing is composed for channels 7/8: leave their pattern
+            # genuinely empty.
             song.patterns[(ch, empty_pattern_idx)] = {}
         else:
             # an explicit note-off, not just an empty pattern -- otherwise a

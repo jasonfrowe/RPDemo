@@ -1,156 +1,115 @@
-#include <stdint.h>
-#include <string.h>
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
-
+#include "layout.h"
 #include "score.h"
-#include "constants.h"
-#include "tile_mode2.h"
 
-static uint32_t g_score = 0;
-static uint32_t g_hiscore = 0;
-static uint16_t g_level_kills[ENEMY_TYPE_COUNT];
-static uint8_t g_multiplier = 1;
-static uint8_t g_kills_since_hit = 0;
+#define SCORE_MAX      999999
+#define MULTIPLIER_MAX 5
+#define KILLS_PER_STEP 2 // of the multiplier
 
-#define SCORE_MULTIPLIER_MAX 5u
-#define HISCORE_FILE "highscore_starhopper.dat"
+int rename(const char *from, const char *to); // stdio.h brings in a lot more
 
-static void score_try_update_hiscore(void)
+static uint32_t score, high_score, saved_score;
+static uint8_t multiplier, kills_unhurt;
+static uint16_t kills[ENEMY_TYPES];
+
+void score_reset(void)
 {
-    if (g_score > g_hiscore) {
-        g_hiscore = g_score;
+    score = 0;
+    score_reset_multiplier();
+    score_reset_kills();
+}
+
+void score_add(uint32_t points)
+{
+    score += points;
+    if (score > SCORE_MAX)
+        score = SCORE_MAX;
+    if (score > high_score)
+        high_score = score;
+}
+
+uint8_t score_for_enemy(uint8_t type)
+{
+    static const uint8_t points[ENEMY_TYPES] = {10, 15, 20, 25, 30, 35, 100};
+    return points[type];
+}
+
+void score_kill(uint8_t type)
+{
+    kills[type]++;
+    score_add((uint16_t)score_for_enemy(type) * multiplier);
+
+    if (++kills_unhurt == KILLS_PER_STEP) {
+        kills_unhurt = 0;
+        if (multiplier < MULTIPLIER_MAX)
+            multiplier++;
     }
 }
 
-static void score_load_hiscore(void)
+uint16_t score_kills(uint8_t type)
 {
-    int fd = open(HISCORE_FILE, O_RDONLY);
-    if (fd < 0) {
-        g_hiscore = 0;
-        return;
-    }
-
-    if (read(fd, &g_hiscore, sizeof(g_hiscore)) != (int)sizeof(g_hiscore)) {
-        g_hiscore = 0;
-    }
-    close(fd);
-
-    if (g_hiscore > 999999u) {
-        g_hiscore = 999999u;
-    }
+    return kills[type];
 }
 
-uint8_t score_points_for_enemy(uint8_t enemy_type)
+void score_reset_kills(void)
 {
-    if (enemy_type == 6u) {
-        return 100u;
-    }
-
-    uint8_t points = (uint8_t)(10u + (enemy_type * 5u));
-    if (points > 40u) {
-        points = 40u;
-    }
-    return points;
+    memset(kills, 0, sizeof(kills));
 }
 
-void score_init(void)
+uint8_t score_multiplier(void)
 {
-    g_score = 0;
-    g_multiplier = 1;
-    g_kills_since_hit = 0;
-    score_load_hiscore();
-    score_reset_level_kills();
-    tile_mode2_set_score(g_score);
-    tile_mode2_set_multiplier(g_multiplier);
-}
-
-void score_add_enemy_kill(uint8_t enemy_type)
-{
-    uint32_t points = score_points_for_enemy(enemy_type);
-
-    if (enemy_type < ENEMY_TYPE_COUNT) {
-        g_level_kills[enemy_type]++;
-    }
-
-    g_kills_since_hit++;
-
-    points *= g_multiplier;
-
-    if (g_score < 999999u) {
-        g_score += points;
-        if (g_score > 999999u) {
-            g_score = 999999u;
-        }
-    }
-
-    score_try_update_hiscore();
-
-    if ((g_kills_since_hit % 2u) == 0u && g_multiplier < SCORE_MULTIPLIER_MAX) {
-        g_multiplier++;
-    }
-
-    tile_mode2_set_score(g_score);
-    tile_mode2_set_multiplier(g_multiplier);
-}
-
-void score_add_points(uint32_t points)
-{
-    if (points == 0 || g_score >= 999999u) {
-        return;
-    }
-
-    g_score += points;
-    if (g_score > 999999u) {
-        g_score = 999999u;
-    }
-
-    score_try_update_hiscore();
-    tile_mode2_set_score(g_score);
-}
-
-void score_reset_level_kills(void)
-{
-    memset(g_level_kills, 0, sizeof(g_level_kills));
+    return multiplier;
 }
 
 void score_reset_multiplier(void)
 {
-    g_multiplier = 1;
-    g_kills_since_hit = 0;
-    tile_mode2_set_multiplier(g_multiplier);
-}
-
-uint8_t score_get_multiplier(void)
-{
-    return g_multiplier;
-}
-
-uint16_t score_get_level_kills(uint8_t enemy_type)
-{
-    if (enemy_type >= ENEMY_TYPE_COUNT) {
-        return 0;
-    }
-    return g_level_kills[enemy_type];
+    multiplier = 1;
+    kills_unhurt = 0;
 }
 
 uint32_t score_get(void)
 {
-    return g_score;
+    return score;
 }
 
-uint32_t score_get_hiscore(void)
+// ---- The high score ----
+//
+// SAVE: is a drive of the ROM's own, on the Picocomputer, in the emulator and
+// in the browser. The new file only takes the old one's place once it's
+// complete, so pulling the plug at any moment leaves one good file.
+#define SAVE_FILE "SAVE:highscore"
+#define SAVE_NEW  "SAVE:highscore.new"
+
+uint32_t score_high(void)
 {
-    return g_hiscore;
+    return high_score;
 }
 
-void score_commit_hiscore(void)
+void score_load(void)
 {
-    int fd = open(HISCORE_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    if (fd < 0) {
-        return;
-    }
-
-    (void)write(fd, &g_hiscore, sizeof(g_hiscore));
+    int fd = open(SAVE_FILE, O_RDONLY);
+    if (fd < 0)
+        fd = open(SAVE_NEW, O_RDONLY);
+    if (fd < 0)
+        return; // never saved
+    if (read(fd, &high_score, sizeof(high_score)) != sizeof(high_score) || high_score > SCORE_MAX)
+        high_score = 0;
     close(fd);
+    saved_score = high_score;
+}
+
+bool score_save(void)
+{
+    if (high_score == saved_score)
+        return true;
+    int fd = open(SAVE_NEW, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0)
+        return false;
+    bool written = write(fd, &high_score, sizeof(high_score)) == sizeof(high_score) && syncfs(fd) >= 0;
+    if (close(fd) < 0 || !written || rename(SAVE_NEW, SAVE_FILE) < 0)
+        return false;
+    saved_score = high_score;
+    return true;
 }

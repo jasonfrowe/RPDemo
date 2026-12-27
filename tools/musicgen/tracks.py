@@ -1,23 +1,13 @@
 """Registry of the game's music slots and the mood each one should evoke.
 
-Mapping confirmed by reading RPDemo's source directly:
-  - src/music.c              default/title track
-  - src/gameplay.c           track_for_level() -- one distinct track per
-                              level 1-7; level 8+ falls back to Level_07
-                              (there's no higher-level track, so the last
-                              one just keeps playing)
-  - src/gameplay.c           gameplay_reset_to_title_scene() -> title track
-  - src/gameplay_boss.c      BOSS_STAGE_MUSIC_TRACK (src/constants.h)
-  - src/level_bonus.c        bonus round
-  - src/gameplay_game_over.c game over (loss) / victory (win)
+The slots are those of song_t in src/music.h.
 
 `resource` is both the ROM asset name game code opens via
-"ROM:<resource>.vgm" (see CMakeLists.txt's
-rp6502_asset(... <resource>.vgm music/<resource>.vgm) lines)
+"ROM:<resource>.opl" (CMakeLists.txt packs music/<resource>.vgm into that)
 and this tool's output filename stem (music/<resource>.vgm,
 music/fur_levels/<resource>.fur) -- so it doubles as the single source of
-truth tying the generator, the build, and the game's `music_set_track()`
-calls together. Previously these were opaque "RESOURCE.NNN" ids (a
+truth tying the generator, the build, and the game's `files[]` in
+src/music.c together. Previously these were opaque "RESOURCE.NNN" ids (a
 leftover of an older, smaller track count that reused one track across two
 levels, e.g. level 1 & 5 shared RESOURCE.005) -- renamed to these
 self-documenting names once every level got its own distinct track.

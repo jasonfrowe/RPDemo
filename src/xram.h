@@ -1,308 +1,113 @@
-/* RP6502 XRAM Mapping */
-
 #ifndef XRAM_H
 #define XRAM_H
 
-#include <rp6502.h>
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
-#include "constants.h"
+// Star Hopper's map of XRAM, the 64 KB that the VGA system and the sound
+// devices read by themselves. xram_layout_t is that map: XRAM has no struct
+// in it that C can touch, but offsetof() turns the members into addresses,
+// and two members can never overlap.
+//
+// CMakeLists.txt uses the same XRAM_ names to load the art, so an address is
+// only ever written down here.
 
-/* Snippets from the docs, copied unchanged. */
-/* https://picocomputer.github.io/sdk.html#xram-memory-map */
+#include "datasheet.h"
+#include "layout.h"
+#include "sfx_ids.h"
 
-/* RIA Keyboard */
-
-#define KEYBOARD_NO_KEY 0
-#define KEYBOARD_NUM_LOCK 1
-#define KEYBOARD_CAPS_LOCK 2
-#define KEYBOARD_SCROLL_LOCK 3
-
-#define KEYBOARD_PRESSED(keys, code) ((keys)[(code) >> 3] & (1 << ((code) & 7)))
-
-#define xreg_ria_keyboard(...) xreg(0, 0, 0, __VA_ARGS__)
-
-typedef struct
-{
-    uint8_t keys[32];
-} keyboard_t; /* layout */
-
-/* RIA Gamepads */
-
-#define GAMEPAD_PLAYERS 4
-
-#define GAMEPAD_DPAD_UP 0x01
-#define GAMEPAD_DPAD_DOWN 0x02
-#define GAMEPAD_DPAD_LEFT 0x04
-#define GAMEPAD_DPAD_RIGHT 0x08
-
-#define GAMEPAD_FEAT_TYPE_MASK 0x30
-#define GAMEPAD_TYPE_UNKNOWN 0x00
-#define GAMEPAD_TYPE_WESTERN 0x10
-#define GAMEPAD_TYPE_EASTERN 0x20
-#define GAMEPAD_TYPE_PLAYSTATION 0x30
-#define GAMEPAD_FEAT_STICKS 0x40
-#define GAMEPAD_FEAT_CONNECTED 0x80
-
-#define GAMEPAD_LSTICK_UP 0x01
-#define GAMEPAD_LSTICK_DOWN 0x02
-#define GAMEPAD_LSTICK_LEFT 0x04
-#define GAMEPAD_LSTICK_RIGHT 0x08
-#define GAMEPAD_RSTICK_UP 0x10
-#define GAMEPAD_RSTICK_DOWN 0x20
-#define GAMEPAD_RSTICK_LEFT 0x40
-#define GAMEPAD_RSTICK_RIGHT 0x80
-
-#define GAMEPAD_BTN0_A 0x01
-#define GAMEPAD_BTN0_B 0x02
-#define GAMEPAD_BTN0_C 0x04
-#define GAMEPAD_BTN0_X 0x08
-#define GAMEPAD_BTN0_Y 0x10
-#define GAMEPAD_BTN0_Z 0x20
-#define GAMEPAD_BTN0_L1 0x40
-#define GAMEPAD_BTN0_R1 0x80
-
-#define GAMEPAD_BTN1_L2 0x01
-#define GAMEPAD_BTN1_R2 0x02
-#define GAMEPAD_BTN1_SELECT 0x04
-#define GAMEPAD_BTN1_START 0x08
-#define GAMEPAD_BTN1_HOME 0x10
-#define GAMEPAD_BTN1_L3 0x20
-#define GAMEPAD_BTN1_R3 0x40
-
-#define xreg_ria_gamepad(...) xreg(0, 0, 2, __VA_ARGS__)
-
-typedef struct
-{
-    uint8_t dpad;
-    uint8_t sticks;
-    uint8_t btn0;
-    uint8_t btn1;
-    int8_t lx;
-    int8_t ly;
-    int8_t rx;
-    int8_t ry;
-    uint8_t l2;
-    uint8_t r2;
-} gamepad_player_t;
-
-typedef struct
-{
-    gamepad_player_t player[GAMEPAD_PLAYERS];
-} gamepad_t; /* layout */
-
-/* RIA OPL2 */
-
-#define xreg_ria_opl(...) xreg(0, 1, 1, __VA_ARGS__)
-
-typedef struct
-{
-    uint8_t reg[256];
-} opl_t; /* layout */
-
-/* VGA Canvas */
-
-#define xreg_vga_canvas(...) xreg(1, 0, 0, __VA_ARGS__)
-
-#define CANVAS_CONSOLE 0
-#define CANVAS_320X240 1
-#define CANVAS_320X180 2
-#define CANVAS_640X480 3
-#define CANVAS_640X360 4
-
-/* VGA Color */
-
-#define COLOR_FROM_RGB8(r, g, b) \
-    ((((unsigned)(b) >> 3) << 11) | (((unsigned)(g) >> 3) << 6) | ((unsigned)(r) >> 3))
-#define COLOR_FROM_RGB5(r, g, b) \
-    (((unsigned)(b) << 11) | ((unsigned)(g) << 6) | (unsigned)(r))
-#define COLOR_ALPHA_MASK (1u << 5)
-
-/* VGA Mode 2: Tile */
-
-#define xreg_vga_mode2(...) xreg(1, 0, 1, 2, __VA_ARGS__)
-
-#define MODE2_1BPP 0x00
-#define MODE2_2BPP 0x01
-#define MODE2_4BPP 0x02
-#define MODE2_8BPP 0x03
-
-#define MODE2_8X8 0x00
-#define MODE2_16X16 0x08
-
-#define MODE2_X_TRIM(cols) ((cols) << 4)
-#define MODE2_Y_TRIM(rows) ((rows) << 8)
-
-#define MODE2_TILE(bpp, size)                 \
-    struct                                    \
-    {                                         \
-        struct                                \
-        {                                     \
-            uint8_t cols[(size) * (bpp) / 8]; \
-        } rows[size];                         \
-    }
-
-typedef struct
-{
-    bool x_wrap;
-    bool y_wrap;
-    int16_t x_pos_px;
-    int16_t y_pos_px;
-    int16_t width_tiles;
-    int16_t height_tiles;
-    uint16_t xram_data_ptr;
-    uint16_t xram_palette_ptr;
-    uint16_t xram_tile_ptr;
-} mode2_config_t; /* layout */
-
-/* VGA Mode 5: Sprite */
-
-#define xreg_vga_mode5(...) xreg(1, 0, 1, 5, __VA_ARGS__)
-
-#define MODE5_1BPP 0x00
-#define MODE5_2BPP 0x01
-#define MODE5_4BPP 0x02
-#define MODE5_8BPP 0x03
-
-#define MODE5_8X8 0x00
-#define MODE5_16X16 0x08
-#define MODE5_32X32 0x10
-#define MODE5_64X64 0x18
-#define MODE5_128X128 0x20
-#define MODE5_256X256 0x28
-#define MODE5_512X512 0x30
-#define MODE5_CUSTOM 0x38
-
-#define MODE5_HFLIP 0x10
-#define MODE5_VFLIP 0x20
-#define MODE5_HDOUBLE 0x40
-#define MODE5_VDOUBLE 0x80
-
-#define MODE5_IMAGE(bpp, size)                \
-    struct                                    \
-    {                                         \
-        struct                                \
-        {                                     \
-            uint8_t cols[(size) * (bpp) / 8]; \
-        } rows[size];                         \
-    }
-
-#define MODE5_SIZE(width, height) \
-    ((((height) / 4 - 1) << 4) | ((width) / 4 - 1))
-
-#define MODE5_CUSTOM_IMAGE(bpp, width, height)       \
-    struct                                           \
-    {                                                \
-        struct                                       \
-        {                                            \
-            uint8_t cols[((width) * (bpp) + 7) / 8]; \
-        } rows[height];                              \
-    }
-
-typedef struct
-{
-    int16_t x_pos_px;
-    int16_t y_pos_px;
-    uint16_t xram_sprite_ptr;
-    uint16_t palette_ptr;
-} mode5_sprite_t; /* layout */
-
-typedef struct
-{
-    int16_t x_pos_px;
-    int16_t y_pos_px;
-    uint16_t xram_sprite_ptr;
-    uint16_t palette_ptr;
-    uint8_t width_height;
-    uint8_t options;
-} mode5_csprite_t; /* layout */
-
-/* Star Hopper's XRAM. Every asset and config is 4-bit color, */
-/* so the images are 16-color and each palette has 1 << 4 entries. */
-
-typedef MODE5_IMAGE(4, 16) sprite_16x16_t;
-typedef MODE5_IMAGE(4, 8) sprite_8x8_t;
-typedef MODE2_TILE(4, 8) tile_8x8_t;
-
-#define PLAYER_FRAME_SIZE sizeof(sprite_16x16_t)
-#define PROJECTILE_FRAME_SIZE sizeof(sprite_8x8_t)
-#define ENEMY_FRAME_SIZE sizeof(sprite_16x16_t)
+// All of the art has 16 colors: 4 bits per pixel, and 16 to a palette.
+typedef MODE2_TILE(4, 8) tile_t;
+typedef MODE5_IMAGE(4, 8) image_8x8_t;
+typedef MODE5_IMAGE(4, 16) image_16x16_t;
+typedef uint16_t palette_t[16];
 
 typedef struct
 {
     mode5_sprite_t player;
     mode5_sprite_t projectile[MAX_PROJECTILES];
     mode5_sprite_t enemy[MAX_ENEMIES];
-} sprite_configs_t;
+} sprites_t;
 
 typedef struct
 {
-    uint16_t player[1 << 4];
-    uint16_t tile[1 << 4];
-    uint16_t tile_hud[1 << 4];
-    uint16_t projectile[1 << 4];
-    uint16_t enemy[1 << 4];
+    palette_t player;
+    palette_t stars;
+    palette_t hud;
+    palette_t projectile;
+    palette_t enemy;
 } palettes_t;
+MODE5_PALETTE_CHECK(palettes_t);
 
-_Static_assert(sizeof(palettes_t) <= 1024,
-               "Palettes beyond 1 KB collide in the 1 KB palette cache of the FPGA VGA.");
+#define STREAK_TILES    5    // the tiles that differ between warp and cruise
+#define SONG_BUFFER     1024 // a power of two: see music.c
+#define SAMPLE_BUFFER   1024
 
 typedef struct
 {
-    /* First, so the OPL2 registers start on a page boundary. */
+    // Registers of the sound devices.
     opl_t opl;
+    psg_t psg;
 
-    mode2_config_t tile_bg_config;
-    mode2_config_t tile_fg_config;
-    mode2_config_t tile_hud_config;
-    sprite_configs_t sprites;
+    // What the VGA system shows, and where.
+    mode2_config_t stars_far;
+    mode2_config_t stars_near;
+    mode2_config_t hud;
+    sprites_t sprites;
 
+    // The RIA keeps these up to date.
     keyboard_t keyboard;
     gamepad_t gamepad;
 
-    /* Loaded from the ROM by CMakeLists.txt. */
+    // Art, loaded with the ROM.
     palettes_t palettes;
-    sprite_16x16_t player_data[PLAYER_FRAME_COUNT];
-    uint8_t starfield_bg_data[STARFIELD_BG_HEIGHT][STARFIELD_BG_WIDTH];
-    uint8_t starfield_fg_data[STARFIELD_FG_HEIGHT][STARFIELD_FG_WIDTH];
-    uint8_t starfield_hud_data[STARFIELD_HUD_HEIGHT][STARFIELD_HUD_WIDTH];
-    uint8_t starfield_hud_default[STARFIELD_HUD_HEIGHT][STARFIELD_HUD_WIDTH];
-    tile_8x8_t starfield_tiles_data[STARFIELD_TILE_COUNT];
-    sprite_8x8_t projectile_data[PROJECTILE_FRAME_COUNT];
-    sprite_16x16_t enemy_data[ENEMY_FRAME_COUNT];
+    tile_t tiles[TILES];
+    uint8_t stars_far_map[STARS_ROWS][STARS_COLS];
+    uint8_t stars_near_map[STARS_ROWS][STARS_COLS];
+    uint8_t hud_title_map[HUD_ROWS][HUD_COLS]; // the title screen's HUD
+    image_16x16_t player_images[PLAYER_FRAMES];
+    image_8x8_t projectile_images[PROJECTILE_FRAMES];
+    image_16x16_t enemy_images[ENEMY_FRAMES];
 
-    /* Last, so regenerating the SFX never moves anything else. */
-    uint8_t sfx_data[SFX_DATA_SIZE];
+    // Work space.
+    uint8_t hud_map[HUD_ROWS][HUD_COLS]; // the HUD as it is now
+    tile_t streak_tiles[STREAK_TILES];
+    uint8_t song[SONG_BUFFER];
+    uint8_t sample[SAMPLE_BUFFER];
+
+    // Sound effects, loaded with the ROM. Last, as their size varies.
+    uint8_t sfx[SFX_DATA_SIZE];
 } xram_layout_t;
+_Static_assert(sizeof(xram_layout_t) <= 0x10000, "XRAM is 64 KB.");
 
 #define XRAM_OPL offsetof(xram_layout_t, opl)
-_Static_assert((XRAM_OPL & 0xFF) == 0, "The OPL2 registers must start on a page boundary.");
+#define XRAM_PSG offsetof(xram_layout_t, psg)
 
-#define XRAM_TILE_BG_CONFIG offsetof(xram_layout_t, tile_bg_config)
-#define XRAM_TILE_FG_CONFIG offsetof(xram_layout_t, tile_fg_config)
-#define XRAM_TILE_HUD_CONFIG offsetof(xram_layout_t, tile_hud_config)
-#define XRAM_SPRITE_CONFIGS offsetof(xram_layout_t, sprites)
-#define XRAM_PLAYER_CONFIG offsetof(xram_layout_t, sprites.player)
-#define XRAM_PROJECTILE_CONFIG offsetof(xram_layout_t, sprites.projectile)
-#define XRAM_ENEMY_CONFIG offsetof(xram_layout_t, sprites.enemy)
+#define XRAM_STARS_FAR offsetof(xram_layout_t, stars_far)
+#define XRAM_STARS_NEAR offsetof(xram_layout_t, stars_near)
+#define XRAM_HUD offsetof(xram_layout_t, hud)
+#define XRAM_SPRITES offsetof(xram_layout_t, sprites)
+#define XRAM_PLAYER_SPRITE offsetof(xram_layout_t, sprites.player)
+#define XRAM_PROJECTILE_SPRITES offsetof(xram_layout_t, sprites.projectile)
+#define XRAM_ENEMY_SPRITES offsetof(xram_layout_t, sprites.enemy)
 
 #define XRAM_KEYBOARD offsetof(xram_layout_t, keyboard)
 #define XRAM_GAMEPAD offsetof(xram_layout_t, gamepad)
 
 #define XRAM_PLAYER_PALETTE offsetof(xram_layout_t, palettes.player)
-#define XRAM_TILE_PALETTE offsetof(xram_layout_t, palettes.tile)
-#define XRAM_TILE_HUD_PALETTE offsetof(xram_layout_t, palettes.tile_hud)
+#define XRAM_STARS_PALETTE offsetof(xram_layout_t, palettes.stars)
+#define XRAM_HUD_PALETTE offsetof(xram_layout_t, palettes.hud)
 #define XRAM_PROJECTILE_PALETTE offsetof(xram_layout_t, palettes.projectile)
 #define XRAM_ENEMY_PALETTE offsetof(xram_layout_t, palettes.enemy)
-#define XRAM_PLAYER_DATA offsetof(xram_layout_t, player_data)
-#define XRAM_STARFIELD_BG_DATA offsetof(xram_layout_t, starfield_bg_data)
-#define XRAM_STARFIELD_FG_DATA offsetof(xram_layout_t, starfield_fg_data)
-#define XRAM_STARFIELD_HUD_DATA offsetof(xram_layout_t, starfield_hud_data)
-#define XRAM_STARFIELD_HUD_DEFAULT offsetof(xram_layout_t, starfield_hud_default)
-#define XRAM_STARFIELD_TILES_DATA offsetof(xram_layout_t, starfield_tiles_data)
-#define XRAM_PROJECTILE_DATA offsetof(xram_layout_t, projectile_data)
-#define XRAM_ENEMY_DATA offsetof(xram_layout_t, enemy_data)
-#define XRAM_SFX_DATA offsetof(xram_layout_t, sfx_data)
+#define XRAM_TILES offsetof(xram_layout_t, tiles)
+#define XRAM_STARS_FAR_MAP offsetof(xram_layout_t, stars_far_map)
+#define XRAM_STARS_NEAR_MAP offsetof(xram_layout_t, stars_near_map)
+#define XRAM_HUD_TITLE_MAP offsetof(xram_layout_t, hud_title_map)
+#define XRAM_PLAYER_IMAGES offsetof(xram_layout_t, player_images)
+#define XRAM_PROJECTILE_IMAGES offsetof(xram_layout_t, projectile_images)
+#define XRAM_ENEMY_IMAGES offsetof(xram_layout_t, enemy_images)
 
-#endif
+#define XRAM_HUD_MAP offsetof(xram_layout_t, hud_map)
+#define XRAM_STREAK_TILES offsetof(xram_layout_t, streak_tiles)
+#define XRAM_SONG offsetof(xram_layout_t, song)
+#define XRAM_SAMPLE offsetof(xram_layout_t, sample)
+#define XRAM_SFX offsetof(xram_layout_t, sfx)
+
+#endif // XRAM_H

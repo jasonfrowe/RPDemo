@@ -1,129 +1,88 @@
-/*
- * Gamepad Button Mapping Tool for RPStarHopper
- */
+// Asks for each button of a gamepad, and writes them down for Star Hopper.
+// It's only for gamepads that the RIA gets wrong: see JOYSTICK_SH.DAT in
+// input.h. This is a program of its own, in the console.
 
-#include <rp6502.h>
 #include <stdio.h>
-#include <stdbool.h>
 #include <string.h>
 #include "input.h"
 
-static const char* prompt_labels[] = {
-    "MOVE UP",
-    "MOVE DOWN",
-    "MOVE LEFT",
-    "MOVE RIGHT",
-    "BUTTON A",
-    "BUTTON B",
-    "BUTTON X",
-    "BUTTON Y",
-    "SELECT",
-    "START",
-    NULL
+#define DPAD_BITS 0x0F
+
+static const struct
+{
+    uint8_t control;
+    const char *name;
+} questions[] = {
+    {CONTROL_UP, "UP"},
+    {CONTROL_DOWN, "DOWN"},
+    {CONTROL_LEFT, "LEFT"},
+    {CONTROL_RIGHT, "RIGHT"},
+    {CONTROL_A, "BUTTON A"},
+    {CONTROL_B, "BUTTON B"},
+    {CONTROL_X, "BUTTON X"},
+    {CONTROL_Y, "BUTTON Y"},
+    {CONTROL_SELECT, "SELECT"},
+    {CONTROL_START, "START"},
 };
+#define QUESTIONS (sizeof(questions) / sizeof(questions[0]))
 
-static const uint8_t action_map[] = {
-    GP_CONTROL_UP,
-    GP_CONTROL_DOWN,
-    GP_CONTROL_LEFT,
-    GP_CONTROL_RIGHT,
-    GP_CONTROL_A,
-    GP_CONTROL_B,
-    GP_CONTROL_X,
-    GP_CONTROL_Y,
-    GP_CONTROL_SELECT,
-    GP_CONTROL_START,
-};
+static mapping_t mappings[QUESTIONS];
 
-_Static_assert(sizeof(action_map) == sizeof(prompt_labels) / sizeof(prompt_labels[0]) - 1,
-               "one GP_CONTROL_* per prompt");
-
-static JoystickMapping mappings[GP_CONTROL_COUNT];
-static uint8_t num_mappings = 0;
-
-static void wait_frame(void)
+static void read_pad(uint8_t pad[PAD_FIELDS])
 {
     uint8_t vsync = ria_vsync();
-    while (ria_vsync() == vsync) {
-    }
+    while (ria_vsync() == vsync)
+        ;
+    xram0_read(pad, XRAM_GAMEPAD, PAD_FIELDS);
+    pad[0] &= DPAD_BITS; // the rest says what kind of gamepad it is
 }
 
-static void read_pad(uint8_t pad[4])
+static void wait_for_release(void)
 {
-    gamepad_read_raw(pad);
-    pad[GP_FIELD_DPAD] &= GP_DPAD_MASK;
-}
-
-static void wait_for_all_released(void)
-{
-    uint8_t pad[4];
-    do {
-        wait_frame();
+    uint8_t pad[PAD_FIELDS];
+    do
         read_pad(pad);
-    } while (pad[GP_FIELD_DPAD] | pad[GP_FIELD_STICKS] | pad[GP_FIELD_BTN0] | pad[GP_FIELD_BTN1]);
+    while (pad[0] | pad[1] | pad[2] | pad[3]);
 }
 
-static void wait_for_any_button(uint8_t* field, uint8_t* mask)
+static void wait_for_button(mapping_t *mapping)
 {
-    uint8_t prev[4] = {0};
-
+    uint8_t pad[PAD_FIELDS];
     while (true) {
-        wait_frame();
-
-        uint8_t pad[4];
         read_pad(pad);
-
-        for (uint8_t f = GP_FIELD_DPAD; f <= GP_FIELD_BTN1; f++) {
-            uint8_t pressed = pad[f] & (uint8_t)~prev[f];
-            if (pressed != 0) {
-                *field = f;
-                *mask = pressed;
+        for (uint8_t field = 0; field < PAD_FIELDS; field++) {
+            if (pad[field]) {
+                mapping->field = field;
+                mapping->mask = pad[field];
+                wait_for_release();
                 return;
             }
         }
-
-        memcpy(prev, pad, sizeof(prev));
     }
+}
+
+static bool save(void)
+{
+    FILE *file = fopen(MAPPING_FILE, "wb");
+    if (!file)
+        return false;
+    bool written = fputc(QUESTIONS, file) != EOF && fwrite(mappings, sizeof(mappings), 1, file) == 1;
+    return fclose(file) == 0 && written;
 }
 
 int main(void)
 {
-    printf("\f");
-    printf("=== RPStarHopper Gamepad Mapper ===\n\n");
-
     xreg_ria_gamepad(XRAM_GAMEPAD);
-
-    printf("Press any button to begin...\n");
-    uint8_t f, m;
-    wait_for_any_button(&f, &m);
-    wait_for_all_released();
-
-    for (uint8_t i = 0; prompt_labels[i] != NULL; i++) {
-        printf("PRESS: %s\n", prompt_labels[i]);
-
-        wait_for_any_button(&f, &m);
-
-        mappings[num_mappings].action_id = action_map[i];
-        mappings[num_mappings].field = f;
-        mappings[num_mappings].mask = m;
-        num_mappings++;
-
-        uint8_t pad[4];
-        do {
-            read_pad(pad);
-        } while (pad[f] & m);
+    printf("\fStar Hopper Gamepad Mapper\n\n");
+    for (uint8_t i = 0; i < QUESTIONS; i++) {
+        printf("Press %s\n", questions[i].name);
+        mappings[i].control = questions[i].control;
+        wait_for_button(&mappings[i]);
     }
-
-    FILE* fp = fopen(JOYSTICK_CONFIG_FILE, "wb");
-    if (fp) {
-        fputc(num_mappings, fp);
-        fwrite(mappings, sizeof(JoystickMapping), num_mappings, fp);
-        fclose(fp);
-        printf("\nSaved to %s\n", JOYSTICK_CONFIG_FILE);
-    } else {
-        printf("\nError: Save failed\n");
+    if (!save()) {
+        printf("\nCould not write %s\n", MAPPING_FILE);
+        return 1;
     }
-
-    printf("\nDone.\n");
+    printf("\nSaved %s. Keep it beside the game.\n", MAPPING_FILE);
     return 0;
 }
