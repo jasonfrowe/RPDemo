@@ -64,7 +64,7 @@ int main(void)
         // 3. INPUT
         handle_input();
 
-        gameplay_frame(is_action_pressed(ACTION_START), is_action_pressed(ACTION_PAUSE));
+        gameplay_frame();
     }
 
     return 0;

@@ -4,11 +4,15 @@ Fight through 7 levels of enemy waves and a boss at the end of each.
 Keyboard
   Move    W A S D, arrow keys, or keypad (7 9 1 3 move diagonally)
   Fire    any other key (hold for auto-fire)
-  Pause   P, Pause or Enter
+  Pause   P, Pause, Enter or Esc
+  Menus   Enter chooses, Esc goes back
 
 Gamepad
   Move    D-Pad or left stick
-  Fire    A, B, X or Y (hold for auto-fire)
-  Pause   Start or Select
+  Fire    A or X (hold for auto-fire)
+  Pause   Start
+  Menus   A chooses, B goes back
+
+The pause has the way to the title, and the title has QUIT.
 
 Holding fire fast-forwards the bonus tally.

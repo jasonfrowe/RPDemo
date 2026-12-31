@@ -33,15 +33,18 @@ static uint8_t lives_flash_tick = 0;
 #define SCORE_TILE_X 17
 #define SCORE_TILE_Y 1
 #define HISCORE_TEXT_X 13
-#define HISCORE_TEXT_Y 17
+#define HISCORE_TEXT_Y 22
 #define HISCORE_VALUE_X 21
-#define HISCORE_VALUE_Y 17
+#define HISCORE_VALUE_Y 22
 #define SCORE_TILE_INDEX_BASE 19
 #define MULTIPLIER_TILE_X 0
 #define MULTIPLIER_TILE_Y 28
 #define HUD_SYMBOL_X_TILE_INDEX 225
 #define HUD_SYMBOL_EQUALS_TILE_INDEX 226
 #define PAUSED_TEXT_X 17
+#define MENU_TEXT_X 15
+#define MENU_TEXT_LEN 12
+#define LETTER_A_TILE_INDEX 227
 #define PAUSED_TEXT_Y 14
 #define HUD_TEXT_YELLOW (COLOR_FROM_RGB5(31, 31, 10) | COLOR_ALPHA_MASK)
 #define HUD_TEXT_PALETTE_INDEX 2
@@ -372,6 +375,26 @@ void tile_mode2_set_paused_banner(bool visible)
 
     tile_mode2_write_hud_palette_entry(HUD_TEXT_PALETTE_INDEX, HUD_TEXT_YELLOW);
     tile_mode2_write_tiles(PAUSED_TEXT_X, PAUSED_TEXT_Y, paused_tiles, sizeof(paused_tiles));
+}
+
+// Two lines of capitals from row y on, one row apart. MENU_NONE clears them.
+void tile_mode2_set_menu(uint8_t y, const char *first, const char *second, uint8_t chosen)
+{
+    for (uint8_t i = 0; i < 2; i++, y += 2) {
+        const char *text = i ? second : first;
+        uint8_t x = MENU_TEXT_X;
+
+        tile_mode2_clear_hud_text(MENU_TEXT_X - 2, y, MENU_TEXT_LEN + 2);
+        if (chosen == MENU_NONE) {
+            continue;
+        }
+        if (i == chosen) {
+            hud_map[y][MENU_TEXT_X - 2] = LIVES_ICON_TILE_INDEX;
+        }
+        for (; *text; text++, x++) {
+            hud_map[y][x] = *text == ' ' ? 0 : (uint8_t)(*text - 'A' + LETTER_A_TILE_INDEX);
+        }
+    }
 }
 
 void tile_mode2_set_level_banner(uint8_t level, bool visible)

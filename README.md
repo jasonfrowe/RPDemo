@@ -18,9 +18,12 @@ Star Hopper is a vertical shoot-em-up for the Picocomputer (RP6502). Fight throu
 | Action | Keyboard | Gamepad |
 |---|---|---|
 | Move | W A S D, arrow keys, or keypad (7 9 1 3 move diagonally) | D-Pad or Left Stick |
-| Fire (hold for auto-fire) | Any other key | A, B, X or Y |
-| Pause / unpause | P, Pause or Enter | Start or Select |
-| Start / continue | Any key | A, B, X, Y, Start or Select |
+| Fire (hold for auto-fire) | Any other key | A or X |
+| Pause | P, Pause, Enter or Esc | Start |
+| Menus: choose, go back | Enter, Esc | A, B |
+| Continue | Any key | A, B, X, Y or Start |
+
+The pause menu has `TITLE SCREEN`, and the title has `QUIT`.
 
 Holding fire on the bonus screen fast-forwards the tally.
 
@@ -728,7 +731,7 @@ If you want to learn how the graphics were organized, start there. You can inspe
 
 ## Input System
 
-We are going to use ```input.c```, ```input.h```, ```player_controller.c```, and ```player_controller.h``` which are designed to make handling inputs a bit easier and also allow for custom key mappings for any gamepad you want to use.  To get started add ```input.c``` and ```player_controller.c``` to CMakeLists.txt and include the headers in main.c.
+We are going to use ```input.c```, ```input.h```, ```player_controller.c```, and ```player_controller.h``` which are designed to make handling inputs a bit easier.  To get started add ```input.c``` and ```player_controller.c``` to CMakeLists.txt and include the headers in main.c.
 
 We need to allocate XRAM to fetch the current state of the inputs.  The RIA writes the keyboard and gamepad state into XRAM continuously, but XRAM has no fixed map: the program chooses where that state goes and tells the RIA with an XREG.  In our `src/xram.h` file, that means adding the input devices to the layout.
 
@@ -808,7 +811,7 @@ This sets the XRAM addresses for the keyboard and gamepad inputs and enables the
     init_input_system();
     player_controller_init();
 ```
-This initializes our input handling system and our player controller.  The input system will also look for `JOYSTICK_SH.DAT` and if it exists, it will load extra gamepad mappings from that file (see [Mapping any gamepad with `GamepadMapper`](#mapping-any-gamepad-with-gamepadmapper) below).
+This initializes our input handling system and our player controller.
 
 ### Game actions
 
@@ -823,43 +826,28 @@ typedef enum {
     ACTION_FIRE,
     ACTION_PAUSE,
     ACTION_START,
+    ACTION_OK,    // Chooses in a menu
+    ACTION_BACK,  // Goes back in a menu
+    ACTION_GO,    // Starts or goes on, whatever line of a menu is chosen
     ACTION_COUNT  // Total number of actions
 } GameAction;
 ```
 
-`handle_input()` reads the keyboard and gamepad state from XRAM once per frame and turns it into one bit per action, and `is_action_pressed(ACTION_FIRE)` just tests a bit.  The keyboard and the gamepad feed the same actions, so the rest of the game doesn't care which one you're using:
+`handle_input()` reads the keyboard and gamepad state from XRAM once per frame and turns it into one bit per action, and `is_action_pressed(ACTION_FIRE)` just tests a bit; `is_action_new()` is true only in the frame it was pressed, for menus.  The keyboard and the gamepad feed the same actions, so the rest of the game doesn't care which one you're using:
 
 | Action | Keyboard | Gamepad |
 |---|---|---|
 | `ACTION_MOVE_*` | W A S D, arrow keys, or keypad 8/4/6/2 (7/9/1/3 set two directions) | D-Pad or left stick |
-| `ACTION_FIRE` | every key except the move keys, P, Pause and Enter | A, B, X or Y |
-| `ACTION_PAUSE` | P, Pause or Enter | Start or Select |
-| `ACTION_START` | any key | A, B, X, Y, Start or Select |
+| `ACTION_FIRE` | every key except the move keys, P, Pause, Enter, Esc and Backspace | A or X |
+| `ACTION_PAUSE` | P, Pause, Enter or Esc | Start |
+| `ACTION_START` | any key | A, B, X, Y or Start |
+| `ACTION_OK` | Enter or a fire key | A |
+| `ACTION_BACK` | Esc or Backspace | B |
+| `ACTION_GO` | P or Pause | Start |
 
-The keyboard block is a bit array of USB HID keycodes, one bit per key, so "any other key fires" is a mask: `init_input_system()` starts from all 256 bits and clears the move and pause keys, and `handle_input()` ANDs the keyboard state with it.  Two details of the keyboard block matter here.  Keycodes 0 to 3 aren't keys: bit 0 (`KEYBOARD_NO_KEY`) is set while *no* key is pressed, and bits 1 to 3 are the Num, Caps and Scroll Lock lamps, which stay set while the lamp is on.  They are cleared from both the fire mask and the "any key" test, or Caps Lock would fire forever.  Keypad keys report the same keycodes whether Num Lock is on or off, so the keypad always moves the ship.
+The keyboard block is a bit array of USB HID keycodes, one bit per key, so "any other key fires" is a mask: `init_input_system()` starts from all 256 bits and clears the move, pause and back keys, and `handle_input()` ANDs the keyboard state with it.  Two details of the keyboard block matter here.  Keycodes 0 to 3 aren't keys: bit 0 (`KEYBOARD_NO_KEY`) is set while *no* key is pressed, and bits 1 to 3 are the Num, Caps and Scroll Lock lamps, which stay set while the lamp is on.  They are cleared from both the fire mask and the "any key" test, or Caps Lock would fire forever.  Keypad keys report the same keycodes whether Num Lock is on or off, so the keypad always moves the ship.
 
-On a gamepad, the top four bits of the dpad byte are the pad's type and status (`GAMEPAD_FEAT_CONNECTED`, `GAMEPAD_FEAT_STICKS` and the button labelling), so the input system only reads a pad whose connected bit is set, and masks the dpad byte down to its four direction bits before testing them.
-
-### Mapping any gamepad with `GamepadMapper`
-
-This repo includes a small utility program (`src/gamepad_mapper.c`) that lets you map controls for an unusual gamepad and save the result to `JOYSTICK_SH.DAT`.  Most gamepads don't need it: the RIA reports every gamepad in the same layout, and all four face buttons fire.
-
-What it does:
-- Prompts you for each control (`MOVE UP`, `MOVE DOWN`, `MOVE LEFT`, `MOVE RIGHT`, `BUTTON A/B/X/Y`, `SELECT`, `START`).
-- Records the actual gamepad field/mask values for the button you press.
-- Writes the mapping file `JOYSTICK_SH.DAT` to storage.
-
-At game startup, `init_input_system()` in `input.c` automatically loads `JOYSTICK_SH.DAT` (if present).  A saved mapping is *added* to the standard ones rather than replacing them, so the D-Pad, the left stick and the usual buttons always keep working, and a pad that reports a button somewhere unusual gains it too.  Files written by older versions of the mapper, which also asked for LT and RT, still load; those two entries are ignored.
-
-Recommended workflow:
-
-1. Choose `GamepadMapper` as the launch target in the CMake side panel.
-2. Press F5 with "RP6502-PICO" to run it on the Picocomputer.
-3. Follow the on-screen prompts and press the requested control for each action.
-4. Confirm `JOYSTICK_SH.DAT` was saved.
-5. Run the main game; it will pick up that mapping automatically.
-
-If `JOYSTICK_SH.DAT` is missing or invalid, the game uses the standard mappings in `input.c`.
+On a gamepad, the top four bits of the dpad byte are the pad's type and status (`GAMEPAD_FEAT_CONNECTED`, `GAMEPAD_FEAT_STICKS` and the button labelling), so the input system only reads a pad whose connected bit is set, and tests only the four direction bits.
 
 In our VSYNC loop we have added:
 
@@ -1744,7 +1732,7 @@ The example below shows a simple game loop with a title screen and gameplay stat
     }
   ```
 
-In the finished game everything after `handle_input()` is one call, `gameplay_frame(is_action_pressed(ACTION_START), is_action_pressed(ACTION_PAUSE));`.  ```gameplay_frame()``` in ```src/gameplay.c``` handles the transition and the music, title palette and scroll updates, then calls the current state's update function from ```gameplay_playing.c```, ```gameplay_boss.c```, ```gameplay_bonus.c``` or ```gameplay_game_over.c```; the player and projectile updates are in ```gameplay_update_playing_state()```.
+In the finished game everything after `handle_input()` is one call, `gameplay_frame();`, which also runs the two menus: START and QUIT on the title, RESUME and TITLE SCREEN in the pause.  ```gameplay_frame()``` in ```src/gameplay.c``` handles the transition and the music, title palette and scroll updates, then calls the current state's update function from ```gameplay_playing.c```, ```gameplay_boss.c```, ```gameplay_bonus.c``` or ```gameplay_game_over.c```; the player and projectile updates are in ```gameplay_update_playing_state()```.
 
 ![Leaving Warp to start the game](Screenshots/Screenshot_003.png)
 

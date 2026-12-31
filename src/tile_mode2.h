@@ -12,7 +12,10 @@ void tile_mode2_update_title_palette(void);
 void tile_mode2_set_score(uint32_t score);
 void tile_mode2_set_hiscore(uint32_t score);
 void tile_mode2_set_multiplier(uint8_t multiplier);
+// PAUSED, with RESUME and TITLE SCREEN under it; the ship is by the line chosen
 void tile_mode2_set_paused_banner(bool visible);
+#define MENU_NONE 0xFF
+void tile_mode2_set_menu(uint8_t y, const char *first, const char *second, uint8_t chosen);
 void tile_mode2_set_level_banner(uint8_t level, bool visible);
 void tile_mode2_set_end_banner(bool victory);
 void tile_mode2_set_level_complete_banner(bool visible);

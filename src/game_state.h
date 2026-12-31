@@ -29,8 +29,8 @@ typedef enum {
 
 void game_state_init(void);
 game_state_t game_state_get(void);
-// START (any key or face button) and PAUSE (P, Pause, Start or Select),
-// held this frame. PAUSE acts on a fresh press. START advances a PRESS
+// START (any key or button, on the title only what starts) and PAUSE, held
+// this frame. PAUSE acts on a fresh press. START advances a PRESS
 // BUTTON screen once it has seen no press, a press, then no press again,
 // all after the prompt appeared.
 game_transition_t game_state_handle_buttons(bool start_pressed, bool pause_pressed);

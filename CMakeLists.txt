@@ -5,7 +5,7 @@ include(${CMAKE_CURRENT_LIST_DIR}/tools/rp6502.cmake)
 project(RPStarHopper C CXX ASM)
 
 add_executable(RPStarHopper)
-rp6502_map(RPStarHopper src/xram.h "XRAM_.*")
+rp6502_align(RPStarHopper "XRAM_.*")
 
 # XRAM Assets
 rp6502_asset(RPStarHopper XRAM(XRAM_PLAYER_DATA) images/Player_4bpp.bin)
@@ -68,12 +68,3 @@ target_sources(RPStarHopper PRIVATE
 
 # -O3 and -Os overflow RAM.
 target_compile_options(RPStarHopper PRIVATE -Oz)
-
-# Gamepad mapper utility
-add_executable(GamepadMapper)
-
-rp6502_executable(GamepadMapper DATA default RESET default)
-
-target_sources(GamepadMapper PRIVATE
-    src/gamepad_mapper.c
-)

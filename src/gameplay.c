@@ -1,9 +1,11 @@
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 
 #include "constants.h"
 #include "enemy.h"
 #include "game_state.h"
+#include "input.h"
 #include "level_bonus.h"
 #include "music.h"
 #include "sfx.h"
@@ -43,6 +45,32 @@ static gameplay_runtime_t runtime_state = {
 };
 
 static uint32_t next_extra_life_score = EXTRA_LIFE_SCORE_STEP;
+
+// The title's menu and the pause's have two lines each
+#define TITLE_MENU_Y PRESS_BUTTON_TITLE_Y
+#define PAUSE_MENU_Y 16
+static uint8_t menu_line;
+static uint8_t menu_drawn = MENU_NONE; // The line shown as chosen
+
+static void draw_menu(uint8_t line)
+{
+    if (line == menu_drawn) {
+        return;
+    }
+    menu_drawn = line;
+    if (game_state_get() == GAME_STATE_TITLE) {
+        tile_mode2_set_menu(TITLE_MENU_Y, "START", "QUIT", line);
+    } else {
+        tile_mode2_set_menu(PAUSE_MENU_Y, "RESUME", "TITLE SCREEN", line);
+    }
+}
+
+// The state is about to change
+static void close_menu(void)
+{
+    draw_menu(MENU_NONE);
+    menu_line = 0;
+}
 
 static const char *track_for_level(uint8_t level)
 {
@@ -336,6 +364,8 @@ static void handle_start_transition(game_transition_t transition)
         start_new_run();
     } else if (transition == GAME_TRANSITION_PAUSE_GAME) {
         tile_mode2_set_paused_banner(true);
+        menu_line = 0;
+        draw_menu(0);
     } else if (transition == GAME_TRANSITION_UNPAUSE_GAME) {
         tile_mode2_set_paused_banner(false);
     } else if (transition == GAME_TRANSITION_START_NEXT_LEVEL) {
@@ -371,7 +401,9 @@ static void gameplay_update_press_button_prompt(void)
 {
     game_state_t state = game_state_get();
 
-    if (!game_state_start_ready()) {
+    if (state == GAME_STATE_TITLE) {
+        draw_menu(game_state_start_ready() ? menu_line : MENU_NONE);
+    } else if (!game_state_start_ready()) {
         tile_mode2_hide_press_button_prompt();
     } else if (state == GAME_STATE_LEVEL_BONUS || state == GAME_STATE_LEVEL_FAILED) {
         tile_mode2_show_press_button_prompt(PRESS_BUTTON_BONUS_Y);
@@ -380,10 +412,61 @@ static void gameplay_update_press_button_prompt(void)
     }
 }
 
-void gameplay_frame(bool start_pressed, bool pause_pressed)
+// What the buttons mean in the two menus. Returns true if the game was left.
+static bool gameplay_update_menu(bool *start_pressed, bool *pause_pressed)
 {
-    game_transition_t transition = game_state_handle_buttons(start_pressed, pause_pressed);
-    game_state_t state;
+    bool title = game_state_get() == GAME_STATE_TITLE;
+    bool chosen = is_action_new(ACTION_OK);
+
+    if (is_action_new(ACTION_MOVE_UP) || is_action_new(ACTION_MOVE_DOWN)) {
+        menu_line ^= 1;
+    }
+
+    if (title) {
+        if (is_action_new(ACTION_BACK)) {
+            menu_line = 1; // It only points there: nobody leaves by accident
+        }
+        if (chosen && menu_line == 1) {
+            music_stop();
+            sfx_init();
+            exit(0);
+        }
+        *start_pressed = is_action_pressed(ACTION_GO) || (menu_line == 0 && is_action_pressed(ACTION_OK));
+        return false;
+    }
+
+    draw_menu(menu_line);
+    if (chosen && menu_line == 1) {
+        close_menu();
+        score_commit_hiscore();
+        game_state_init();
+        gameplay_reset_to_title_scene(&runtime_state);
+        return true;
+    }
+    *pause_pressed = is_action_pressed(ACTION_GO) || is_action_pressed(ACTION_BACK) || chosen;
+    return false;
+}
+
+void gameplay_frame(void)
+{
+    bool start_pressed = is_action_pressed(ACTION_START);
+    bool pause_pressed = is_action_pressed(ACTION_PAUSE);
+    game_transition_t transition;
+    game_state_t state = game_state_get();
+
+    if ((state == GAME_STATE_TITLE && game_state_start_ready()) || state == GAME_STATE_PAUSED) {
+        if (gameplay_update_menu(&start_pressed, &pause_pressed)) {
+            start_pressed = pause_pressed = false;
+        }
+    }
+
+    transition = game_state_handle_buttons(start_pressed, pause_pressed);
+    if (transition == GAME_TRANSITION_START_GAME || transition == GAME_TRANSITION_UNPAUSE_GAME) {
+        // Both menus: the rows are cleared by the one that drew them
+        tile_mode2_set_menu(transition == GAME_TRANSITION_START_GAME ? TITLE_MENU_Y : PAUSE_MENU_Y, "", "", MENU_NONE);
+        menu_drawn = MENU_NONE;
+        menu_line = 0;
+    }
 
     handle_start_transition(transition);
 
