@@ -25,6 +25,8 @@ Star Hopper is a vertical shoot-em-up for the Picocomputer (RP6502). Fight throu
 
 The pause menu has `TITLE SCREEN`, and the title has `QUIT`.
 
+`GamepadMapper.rp6502`, in the same project and the releases, is a utility for your own programs: it asks for each control of a gamepad, shows the field and bit where the RIA reports it, and saves them to `JOYSTICK_SH.DAT`. Star Hopper doesn't need it. The source is `src/gamepad_mapper.c`.
+
 Holding fire on the bonus screen fast-forwards the tally.
 
 ### Enemies and Scoring

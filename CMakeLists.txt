@@ -68,3 +68,10 @@ target_sources(RPStarHopper PRIVATE
 
 # -O3 and -Os overflow RAM.
 target_compile_options(RPStarHopper PRIVATE -Oz)
+
+# Shows where a gamepad's buttons are reported, and saves them. A utility of its own: the game doesn't need it.
+add_executable(GamepadMapper)
+rp6502_executable(GamepadMapper DATA default RESET default)
+target_sources(GamepadMapper PRIVATE
+    src/gamepad_mapper.c
+)
