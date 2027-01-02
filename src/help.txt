@@ -13,6 +13,7 @@ Gamepad
   Pause   Start
   Menus   A chooses, B goes back
 
-The pause has the way to the title, and the title has QUIT.
+The pause has the way to the title. Started from a launcher, the
+title has QUIT, which goes back to it.
 
 Holding fire fast-forwards the bonus tally.

@@ -23,7 +23,7 @@ Star Hopper is a vertical shoot-em-up for the Picocomputer (RP6502). Fight throu
 | Menus: choose, go back | Enter, Esc | A, B |
 | Continue | Any key | A, B, X, Y or Start |
 
-The pause menu has `TITLE SCREEN`, and the title has `QUIT`.
+The pause menu has `TITLE SCREEN`, and the title has `QUIT` if a launcher, such as the [Arcade](https://github.com/jasonfrowe/RP6502_Arcade), started the game.
 
 `GamepadMapper.rp6502`, in the same project and the releases, is a utility for your own programs: it asks for each control of a gamepad, shows the field and bit where the RIA reports it, and saves them to `JOYSTICK_SH.DAT`. Star Hopper doesn't need it. The source is `src/gamepad_mapper.c`.
 
@@ -1734,7 +1734,7 @@ The example below shows a simple game loop with a title screen and gameplay stat
     }
   ```
 
-In the finished game everything after `handle_input()` is one call, `gameplay_frame();`, which also runs the two menus: START and QUIT on the title, RESUME and TITLE SCREEN in the pause.  ```gameplay_frame()``` in ```src/gameplay.c``` handles the transition and the music, title palette and scroll updates, then calls the current state's update function from ```gameplay_playing.c```, ```gameplay_boss.c```, ```gameplay_bonus.c``` or ```gameplay_game_over.c```; the player and projectile updates are in ```gameplay_update_playing_state()```.
+In the finished game everything after `handle_input()` is one call, `gameplay_frame();`, which also runs the two menus: START and, from a launcher, QUIT on the title, RESUME and TITLE SCREEN in the pause.  ```gameplay_frame()``` in ```src/gameplay.c``` handles the transition and the music, title palette and scroll updates, then calls the current state's update function from ```gameplay_playing.c```, ```gameplay_boss.c```, ```gameplay_bonus.c``` or ```gameplay_game_over.c```; the player and projectile updates are in ```gameplay_update_playing_state()```.
 
 ![Leaving Warp to start the game](Screenshots/Screenshot_003.png)
 

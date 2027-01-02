@@ -1,3 +1,4 @@
+#include <rp6502.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -50,6 +51,11 @@ static uint32_t next_extra_life_score = EXTRA_LIFE_SCORE_STEP;
 #define TITLE_MENU_Y PRESS_BUTTON_TITLE_Y
 #define PAUSE_MENU_Y 16
 static uint8_t menu_line;
+// QUIT is there only if a launcher started us: without one, exit() stops a MiSTer, a Pocket, RetroArch or a web page for good
+static bool launched(void)
+{
+    return ria_attr_get(RIA_ATTR_LAUNCHER) > 0;
+}
 static uint8_t menu_drawn = MENU_NONE; // The line shown as chosen
 
 static void draw_menu(uint8_t line)
@@ -59,7 +65,7 @@ static void draw_menu(uint8_t line)
     }
     menu_drawn = line;
     if (game_state_get() == GAME_STATE_TITLE) {
-        tile_mode2_set_menu(TITLE_MENU_Y, "START", "QUIT", line);
+        tile_mode2_set_menu(TITLE_MENU_Y, "START", launched() ? "QUIT" : "", line);
     } else {
         tile_mode2_set_menu(PAUSE_MENU_Y, "RESUME", "TITLE SCREEN", line);
     }
@@ -418,12 +424,12 @@ static bool gameplay_update_menu(bool *start_pressed, bool *pause_pressed)
     bool title = game_state_get() == GAME_STATE_TITLE;
     bool chosen = is_action_new(ACTION_OK);
 
-    if (is_action_new(ACTION_MOVE_UP) || is_action_new(ACTION_MOVE_DOWN)) {
+    if ((is_action_new(ACTION_MOVE_UP) || is_action_new(ACTION_MOVE_DOWN)) && (!title || launched())) {
         menu_line ^= 1;
     }
 
     if (title) {
-        if (is_action_new(ACTION_BACK)) {
+        if (is_action_new(ACTION_BACK) && launched()) {
             menu_line = 1; // It only points there: nobody leaves by accident
         }
         if (chosen && menu_line == 1) {
